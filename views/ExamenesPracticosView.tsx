@@ -3,11 +3,12 @@ import { PracticalExamEvaluation, ExamPeriod, Student } from '../types';
 import { PRACTICAL_EXAM_RUBRIC, SCORE_LEVELS } from '../data/constants';
 import { FINAL_EXAM_SECTIONS, FINAL_EXAM_CHECKLIST } from '../data/examFinalRubric';
 import { downloadFinalPracticalExamPdf } from '../components/practicalExamPdfUtils';
-import { SearchIcon, SaveIcon, PrinterIcon, FileTextIcon } from '../components/icons';
+import { SearchIcon, SaveIcon, PrinterIcon, FileTextIcon, PencilIcon } from '../components/icons';
 import { CookingCountdownTimer } from '../components/ExamenPractico/CookingCountdownTimer';
 import { TabletModeView } from '../components/ExamenPractico/TabletModeView';
 import { useAppContext } from '../context/AppContext';
 import { StudentAvatar, formatStudentFullName } from '../components/StudentAvatar';
+import { ModalNotasExamenesPracticos, hasPracticalRubricScores } from '../components/ModalNotasExamenesPracticos';
 
 interface ExamenesPracticosViewProps {
     isFocusMode: boolean;
@@ -29,6 +30,7 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
     const [searchTerm, setSearchTerm] = useState('');
     const [currentEvaluation, setCurrentEvaluation] = useState<PracticalExamEvaluation | null>(null);
     const [isTabletModeOpen, setIsTabletModeOpen] = useState(false);
+    const [isDirectModalOpen, setIsDirectModalOpen] = useState(false);
 
     const handleUpdateHeaderData = (updates: any) => {
         if (!currentEvaluation) return;
@@ -49,7 +51,11 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
     }, [activePeriod]);
 
     const evaluatedStudents = useMemo(() => {
-        return new Set(practicalExamEvaluations.filter(e => e.examPeriod === activePeriod).map(e => e.studentId));
+        return new Set(
+            practicalExamEvaluations
+                .filter(e => e.examPeriod === activePeriod && (hasPracticalRubricScores(e) || typeof e.finalScore === 'number'))
+                .map(e => e.studentId)
+        );
     }, [practicalExamEvaluations, activePeriod]);
 
     const filteredStudents = useMemo(() => {
@@ -173,21 +179,35 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
         });
     };
 
+    const isUsingDirectScoreOnly = Boolean(
+        currentEvaluation?.isDirectEntry &&
+        !hasPracticalRubricScores(currentEvaluation) &&
+        typeof currentEvaluation?.finalScore === 'number'
+    );
+
     const finalPointsData = useMemo(() => {
+        if (isUsingDirectScoreOnly && typeof currentEvaluation?.finalScore === 'number') {
+            return {
+                total100: currentEvaluation.totalPoints100 ?? parseFloat((currentEvaluation.finalScore * 10).toFixed(1)),
+                scale10: currentEvaluation.finalScore,
+            };
+        }
         if (currentPeriodConfig.isFinalFormat) {
             return calculateFinalFormatPoints(currentEvaluation);
         }
         const score = calculateT1Score(currentEvaluation);
         return { total100: score * 10, scale10: score };
-    }, [currentEvaluation, currentPeriodConfig.isFinalFormat, calculateFinalFormatPoints, calculateT1Score]);
+    }, [currentEvaluation, isUsingDirectScoreOnly, currentPeriodConfig.isFinalFormat, calculateFinalFormatPoints, calculateT1Score]);
 
     const handleSaveEvaluation = () => {
         if (currentEvaluation) {
+            const rubricHasScores = hasPracticalRubricScores(currentEvaluation);
             const finalScore = finalPointsData.scale10;
             const evalToSave: PracticalExamEvaluation = {
                 ...currentEvaluation,
                 finalScore,
-                totalPoints100: finalPointsData.total100
+                totalPoints100: finalPointsData.total100,
+                isDirectEntry: rubricHasScores ? false : Boolean(currentEvaluation.isDirectEntry),
             };
             handleSavePracticalExam(evalToSave);
             addToast(`Examen guardado: nota final ${finalScore.toFixed(2)}`, 'success');
@@ -243,6 +263,14 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
                         </div>
                     </div>
                 </header>
+
+                {isUsingDirectScoreOnly && (
+                    <div className="mb-4 px-4 py-2.5 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 flex items-center justify-between gap-2">
+                        <span>
+                            ℹ️ Este alumno tiene una <b>nota directa ({finalPointsData.scale10.toFixed(2)})</b>. Si puntúas criterios de la rúbrica y guardas, se calculará con la rúbrica.
+                        </span>
+                    </div>
+                )}
 
                 {/* Interactive Countdown Timer */}
                 <div className="mb-4">
@@ -348,6 +376,14 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
                         </div>
                     </div>
                 </header>
+
+                {isUsingDirectScoreOnly && (
+                    <div className="mb-4 px-4 py-2.5 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 flex items-center justify-between gap-2">
+                        <span>
+                            ℹ️ Este alumno tiene una <b>nota directa ({finalPointsData.scale10.toFixed(2)} / 10)</b>. Si puntúas criterios de la rúbrica y guardas, se actualizará con la nota de la rúbrica.
+                        </span>
+                    </div>
+                )}
 
                 {/* Interactive Countdown Timer & Kitchen Clock */}
                 <div className="mb-4">
@@ -573,8 +609,16 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
                         </div>
                         <h3 className="font-bold text-lg text-gray-800">Selecciona un alumno</h3>
                         <p className="text-xs text-gray-500">
-                            Elige a un alumno del listado izquierdo para calificar el <b>{currentPeriodConfig.label}</b>.
+                            Elige a un alumno del listado izquierdo para calificar con rúbrica el <b>{currentPeriodConfig.label}</b>, o introduce las notas de toda la clase directamente.
                         </p>
+                        <button
+                            type="button"
+                            onClick={() => setIsDirectModalOpen(true)}
+                            className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-sm transition cursor-pointer"
+                        >
+                            <PencilIcon className="w-4 h-4" />
+                            <span>Poner Notas Directas ({currentPeriodConfig.label})</span>
+                        </button>
                     </div>
                 </div>
             );
@@ -599,15 +643,25 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
                         <h1 className="text-lg font-extrabold text-gray-800">Exámenes Prácticos</h1>
                     </div>
 
-                    {/* Quick Launch Tablet Mode Button */}
-                    <button
-                        type="button"
-                        onClick={() => setIsTabletModeOpen(true)}
-                        className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-700 hover:to-blue-700 text-white font-black text-xs rounded-xl shadow-md transition active:scale-98 cursor-pointer"
-                    >
-                        <span>📱</span>
-                        <span>Abrir Modo Tablet en Partida</span>
-                    </button>
+                    {/* Quick Launch Tablet Mode & Direct Grades Buttons */}
+                    <div className="space-y-2">
+                        <button
+                            type="button"
+                            onClick={() => setIsTabletModeOpen(true)}
+                            className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-700 hover:to-blue-700 text-white font-black text-xs rounded-xl shadow-md transition active:scale-98 cursor-pointer"
+                        >
+                            <span>📱</span>
+                            <span>Abrir Modo Tablet en Partida</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setIsDirectModalOpen(true)}
+                            className="w-full flex items-center justify-center gap-2 py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs transition active:scale-98 cursor-pointer"
+                        >
+                            <PencilIcon className="w-3.5 h-3.5" />
+                            <span>Poner Notas Directas</span>
+                        </button>
+                    </div>
 
                     {/* Period Tabs in exact order requested */}
                     <div className="grid grid-cols-2 gap-1.5 bg-gray-100 p-1.5 rounded-xl">
@@ -675,6 +729,18 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
                                             🔥 Cocinando
                                         </span>
                                     )}
+                                    {typeof stEval?.finalScore === 'number' && (
+                                        <span
+                                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                                stEval.finalScore >= 5
+                                                    ? 'bg-emerald-100 text-emerald-800'
+                                                    : 'bg-red-100 text-red-800'
+                                            }`}
+                                            title={stEval.isDirectEntry ? 'Nota directa' : 'Nota de rúbrica'}
+                                        >
+                                            {stEval.finalScore.toFixed(2)}{stEval.isDirectEntry ? ' (D)' : ''}
+                                        </span>
+                                    )}
                                     {isEvaluated && (
                                         <span className="w-2 h-2 bg-emerald-500 rounded-full" title="Examen evaluado"></span>
                                     )}
@@ -722,6 +788,13 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
                 periodLabel={currentPeriodConfig.label}
                 finalScore={finalPointsData.scale10}
                 totalPoints100={finalPointsData.total100}
+            />
+
+            {/* Direct Grade Entry Modal */}
+            <ModalNotasExamenesPracticos
+                isOpen={isDirectModalOpen}
+                onClose={() => setIsDirectModalOpen(false)}
+                initialPeriod={activePeriod}
             />
         </div>
     );

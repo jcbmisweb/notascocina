@@ -17,6 +17,7 @@ import { useAppContext } from '../context/AppContext';
 import StatCard from '../components/StatCard';
 import ActionCard from '../components/ActionCard';
 import { ModalNotasExamenesTeoricos } from '../components/ModalNotasExamenesTeoricos';
+import { ModalNotasExamenesPracticos } from '../components/ModalNotasExamenesPracticos';
 
 interface DashboardViewProps {
   onNavigate: (view: string) => void;
@@ -27,6 +28,7 @@ const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onNavigateToS
     const { students, practiceGroups, services, handleFileUpload: contextHandleFileUpload, teacherData } = useAppContext();
     const [loading, setLoading] = useState(false);
     const [isExamModalOpen, setIsExamModalOpen] = useState(false);
+    const [isPracticalModalOpen, setIsPracticalModalOpen] = useState(false);
 
     const handleFileUpload = async (file: File) => {
         setLoading(true);
@@ -73,6 +75,7 @@ const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onNavigateToS
                     <h2 className="text-2xl font-bold text-gray-800 mb-6">Acciones Rápidas</h2>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <ActionCard icon={PencilIcon} title="Exámenes Teóricos" description="Poner notas teóricas rápidamente" onClick={() => setIsExamModalOpen(true)} color="#2563eb" />
+                        <ActionCard icon={ClipboardCheckIcon} title="Notas Ex. Prácticos" description="Poner notas prácticas directamente" onClick={() => setIsPracticalModalOpen(true)} color="#059669" />
                         <ActionCard icon={RefreshCwIcon} title="Rotación Brigada" description="Matriz equitativa y sugerencias" onClick={() => onNavigate('pc-rotacion-brigada')} color="#059669" />
                         <ActionCard icon={ChefHatIcon} title="Modo Tablet / Examen" description="Evaluación en directo y cronómetro" onClick={() => onNavigate('pc-examenes-practicos')} color="#dc2626" />
                         <ActionCard icon={CalendarPlusIcon} title="Planificar Servicios" description="Organiza las clases prácticas" onClick={() => onNavigate('pc-gestion-practica')} color="#f59e0b" />
@@ -175,6 +178,10 @@ const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onNavigateToS
                 isOpen={isExamModalOpen}
                 onClose={() => setIsExamModalOpen(false)}
                 module="pc"
+            />
+            <ModalNotasExamenesPracticos
+                isOpen={isPracticalModalOpen}
+                onClose={() => setIsPracticalModalOpen(false)}
             />
         </div>
     );

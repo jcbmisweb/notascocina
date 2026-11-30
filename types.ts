@@ -230,6 +230,7 @@ export interface PracticalExamEvaluation {
         timerStatus?: 'idle' | 'running' | 'paused' | 'finished';
     };
     totalPoints100?: number;
+    isDirectEntry?: boolean;
 }
 
 export interface StudentAcademicPeriodGrades {

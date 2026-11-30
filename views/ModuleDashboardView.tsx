@@ -5,6 +5,7 @@ import StatCard from '../components/StatCard';
 import ActionCard from '../components/ActionCard';
 import { FileTextIcon, BookOpenIcon, PencilIcon, ClipboardListIcon, RotateCcwIcon, UsersIcon, CheckIcon, AlertTriangleIcon, RefreshCwIcon, ChefHatIcon } from '../components/icons';
 import { ModalNotasExamenesTeoricos } from '../components/ModalNotasExamenesTeoricos';
+import { ModalNotasExamenesPracticos } from '../components/ModalNotasExamenesPracticos';
 import { StudentAvatar, formatStudentFullName } from '../components/StudentAvatar';
 
 interface ModuleDashboardViewProps {
@@ -22,6 +23,7 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
     const context = useAppContext();
     const [isResetting, setIsResetting] = useState(false);
     const [isExamModalOpen, setIsExamModalOpen] = useState(false);
+    const [isPracticalModalOpen, setIsPracticalModalOpen] = useState(false);
 
     const [
         resultadosAprendizaje,
@@ -86,13 +88,24 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                             Evaluar Proyecto (Grupal / Individual)
                         </button>
                     ) : (
-                        <button
-                            onClick={() => setIsExamModalOpen(true)}
-                            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm transition"
-                        >
-                            <PencilIcon className="w-4 h-4" />
-                            Acción Rápida: Poner Notas Exámenes Teóricos
-                        </button>
+                        <>
+                            <button
+                                onClick={() => setIsExamModalOpen(true)}
+                                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm transition"
+                            >
+                                <PencilIcon className="w-4 h-4" />
+                                Acción Rápida: Notas Exámenes Teóricos
+                            </button>
+                            {module === 'pc' && (
+                                <button
+                                    onClick={() => setIsPracticalModalOpen(true)}
+                                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-sm transition"
+                                >
+                                    <ClipboardListIcon className="w-4 h-4" />
+                                    Notas Directas Ex. Prácticos
+                                </button>
+                            )}
+                        </>
                     )}
                     <button
                         onClick={handleResetCurriculum}
@@ -128,6 +141,9 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                     ) : (
                         <>
                             <ActionCard icon={PencilIcon} title="Notas Exámenes Teóricos" description="Acceso rápido para calificar exámenes teóricos sin candados" onClick={() => setIsExamModalOpen(true)} color="#2563eb" />
+                            {module === 'pc' && (
+                                <ActionCard icon={ClipboardListIcon} title="Notas Exámenes Prácticos" description="Introducir notas prácticas directamente o pegar desde Excel" onClick={() => setIsPracticalModalOpen(true)} color="#10b981" />
+                            )}
                             <ActionCard icon={RefreshCwIcon} title="Rotación de Brigada" description="Cuadrante automático y sugerencias de puestos equitativos" onClick={() => onNavigate('pc-rotacion-brigada')} color="#059669" />
                             <ActionCard icon={ChefHatIcon} title="Gestión Práctica" description="Planifica servicios, elaboraciones y temporizador de pase" onClick={() => onNavigate('pc-gestion-practica')} color="#d97706" />
                             <ActionCard icon={FileTextIcon} title="Gestionar RAs y Criterios" description="Define los resultados de aprendizaje" onClick={() => onNavigate(`${module}-ra`)} color="#8b5cf6" />
@@ -370,6 +386,12 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                 onClose={() => setIsExamModalOpen(false)}
                 module={module}
             />
+            {module === 'pc' && (
+                <ModalNotasExamenesPracticos
+                    isOpen={isPracticalModalOpen}
+                    onClose={() => setIsPracticalModalOpen(false)}
+                />
+            )}
         </div>
     );
 };
