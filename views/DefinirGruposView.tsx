@@ -17,10 +17,14 @@ const groupColors = [
 ];
 
 const DefinirGruposView: React.FC = () => {
-    const { students = [], practiceGroups = [], setPracticeGroups, teacherData, instituteData, addToast } = useAppContext();
+    const { students = [], practiceGroups = [], setPracticeGroups, teacherData, instituteData, addToast, isStudentConvalidated } = useAppContext();
     const [searchTerm, setSearchTerm] = useState('');
 
-    const safeStudents = useMemo(() => Array.isArray(students) ? students : [], [students]);
+    const rawStudents = useMemo(() => Array.isArray(students) ? students : [], [students]);
+    const safeStudents = useMemo(
+        () => rawStudents.filter(s => !isStudentConvalidated(s.id, 'pc')),
+        [rawStudents, isStudentConvalidated]
+    );
     const safePracticeGroups = useMemo(() => Array.isArray(practiceGroups) ? practiceGroups : [], [practiceGroups]);
 
     const studentAssignments = useMemo(() => {
@@ -89,7 +93,7 @@ const DefinirGruposView: React.FC = () => {
         return safeStudents.filter(s => !studentAssignments[s.id]);
     }, [safeStudents, studentAssignments]);
 
-    if (safeStudents.length === 0) {
+    if (rawStudents.length === 0) {
         return (
              <div className="text-center p-8 bg-white rounded-lg shadow">
                 <h2 className="text-2xl font-bold text-gray-700">No hay alumnos cargados</h2>

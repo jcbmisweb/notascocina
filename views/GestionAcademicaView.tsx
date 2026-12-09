@@ -149,7 +149,8 @@ const EvaluacionInstrumentosTab: React.FC = () => {
             <div className="flex items-center justify-between gap-4 mb-6 p-4 bg-gray-50 rounded-lg">
                  <div className="flex items-center gap-4">
                     <label className="font-semibold">Seleccionar Módulo:</label>
-                    <select value={selectedModule} onChange={e => setSelectedModule(e.target.value as 'optativa' | 'proyecto')} className="p-2 border rounded-md bg-white shadow-sm">
+                    <select value={selectedModule} onChange={e => setSelectedModule(e.target.value as 'pc' | 'optativa' | 'proyecto')} className="p-2 border rounded-md bg-white shadow-sm">
+                        <option value="pc">Productos Culinarios</option>
                         <option value="optativa">Optativa</option>
                         <option value="proyecto">Proyecto</option>
                     </select>
@@ -235,8 +236,13 @@ const GestionAcademicaView: React.FC = () => {
         optativaInstrumentosEvaluacion,
         proyectoInstrumentosEvaluacion,
         pcInstrumentosEvaluacion,
-        teacherData, instituteData, addToast 
+        teacherData, instituteData, addToast,
+        isStudentConvalidated
     } = useAppContext();
+
+    const activePcStudents = useMemo(() => {
+        return students.filter(s => !isStudentConvalidated(s.id, 'pc'));
+    }, [students, isStudentConvalidated]);
 
     const handleExport = (format: 'pdf' | 'excel') => {
         if (activeTab === 'principal') {
@@ -244,7 +250,7 @@ const GestionAcademicaView: React.FC = () => {
                 studentGrades: {}
             };
 
-            students.forEach(student => {
+            activePcStudents.forEach(student => {
                 const averages = finalGradesAndAverages.studentGrades[student.id]?.averages || {};
                 const calc = calculatedStudentGrades[student.id];
                 const instGrades = instrumentGrades[student.id] || {};
@@ -367,7 +373,7 @@ const GestionAcademicaView: React.FC = () => {
     const [localInstrumentGrades, setLocalInstrumentGrades] = useState(instrumentGrades);
     const [isDirty, setIsDirty] = useState(false);
     
-    const sortedStudents = useMemo(() => [...students].sort((a, b) => (a.apellido1 || '').localeCompare(b.apellido1 || '')), [students]);
+    const sortedStudents = useMemo(() => [...activePcStudents].sort((a, b) => (a.apellido1 || '').localeCompare(b.apellido1 || '')), [activePcStudents]);
     
     useEffect(() => {
         setLocalAcademicGrades(JSON.parse(JSON.stringify(academicGrades)));
@@ -379,13 +385,22 @@ const GestionAcademicaView: React.FC = () => {
     }, [academicGrades, courseGrades, femConfigs, pcFemSettings, instrumentGrades]);
 
     const finalGradesAndAverages = useMemo(() => {
-        const studentGroups = students.reduce((acc, student) => {
+        const studentGroups = activePcStudents.reduce((acc, student) => {
             (acc[student.grupo] = acc[student.grupo] || []).push(student);
             return acc;
         }, {} as Record<string, Student[]>);
 
         Object.keys(studentGroups).forEach(groupName => {
             studentGroups[groupName].sort((a,b) => (a.apellido1 || '').localeCompare(b.apellido1 || ''));
+        });
+
+        const allStudentGroups = students.reduce((acc, student) => {
+            (acc[student.grupo] = acc[student.grupo] || []).push(student);
+            return acc;
+        }, {} as Record<string, Student[]>);
+
+        Object.keys(allStudentGroups).forEach(groupName => {
+            allStudentGroups[groupName].sort((a,b) => (a.apellido1 || '').localeCompare(b.apellido1 || ''));
         });
 
         const studentGrades: Record<string, { averages: Record<string, number | null> }> = {};
@@ -401,8 +416,8 @@ const GestionAcademicaView: React.FC = () => {
             };
         });
         
-        return { studentGroups, studentGrades };
-    }, [students, localAcademicGrades, calculatedStudentGrades, localInstrumentGrades, pcInstrumentosEvaluacion]);
+        return { studentGroups, allStudentGroups, studentGrades };
+    }, [students, activePcStudents, localAcademicGrades, calculatedStudentGrades, localInstrumentGrades, pcInstrumentosEvaluacion]);
 
     const getManualGradeDisplay = (studentId: string, periodKey: string, instrumentKey: string): string | number => {
         const manualVal = localAcademicGrades[studentId]?.[periodKey]?.manualGrades?.[instrumentKey];
@@ -780,7 +795,7 @@ const GestionAcademicaView: React.FC = () => {
                                 </tr>
                             </thead>
                             <tbody>
-                                {Object.entries(finalGradesAndAverages.studentGroups).map(([groupName, studentsInGroup]: [string, Student[]]) => {
+                                {Object.entries(finalGradesAndAverages.allStudentGroups).map(([groupName, studentsInGroup]: [string, Student[]]) => {
                                     // Filter students in current group based on search query
                                     const filteredStudents = studentsInGroup.filter(student => {
                                         const fullName = `${student.nombre} ${student.apellido1} ${student.apellido2}`.toLowerCase();

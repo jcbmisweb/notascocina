@@ -216,8 +216,12 @@ const GestionPracticaView: React.FC<GestionPracticaViewProps> = ({
         students, practiceGroups, services, serviceEvaluations, serviceRoles, 
         entryExitRecords, handleCreateService: contextCreateService, 
         handleSaveServiceAndEvaluation, handleDeleteService,
-        teacherData, instituteData, addToast
+        teacherData, instituteData, addToast, isStudentConvalidated
     } = useAppContext();
+
+    const activeStudents = useMemo(() => {
+        return (students || []).filter(s => !isStudentConvalidated(s.id, 'pc'));
+    }, [students, isStudentConvalidated]);
 
     const [selectedServiceId, setSelectedServiceId] = useState<string | null>(initialServiceId);
     const [editedService, setEditedService] = useState<Service | null>(null);
@@ -236,7 +240,7 @@ const GestionPracticaView: React.FC<GestionPracticaViewProps> = ({
     // Compute historical role counts for each student across all other services
     const studentRoleHistory = useMemo(() => {
         const counts: Record<string, Record<string, number>> = {};
-        students.forEach(st => {
+        activeStudents.forEach(st => {
             counts[st.id] = {};
             serviceRoles.forEach(r => { counts[st.id][r.id] = 0; });
         });
@@ -250,7 +254,7 @@ const GestionPracticaView: React.FC<GestionPracticaViewProps> = ({
             });
         });
         return counts;
-    }, [students, serviceRoles, services, editedService?.id]);
+    }, [activeStudents, serviceRoles, services, editedService?.id]);
 
     // Smart Equitable Auto-Assign Roles
     const handleSmartAutoAssignRoles = () => {
@@ -259,7 +263,7 @@ const GestionPracticaView: React.FC<GestionPracticaViewProps> = ({
         let targetStudents: Student[] = [];
         if (editedService.type === 'agrupacion') {
             const studentIds = (editedService.agrupaciones || []).flatMap(a => a.studentIds || []);
-            targetStudents = (students || []).filter(s => studentIds.includes(s.id));
+            targetStudents = activeStudents.filter(s => studentIds.includes(s.id));
         } else {
             const assignedGroupIds = [
                 ...(editedService.assignedGroups?.comedor || []),
@@ -267,7 +271,7 @@ const GestionPracticaView: React.FC<GestionPracticaViewProps> = ({
             ];
             const assignedGroups = (practiceGroups || []).filter(g => assignedGroupIds.includes(g.id));
             const studentIds = assignedGroups.flatMap(g => g.studentIds || []);
-            targetStudents = (students || []).filter(s => studentIds.includes(s.id));
+            targetStudents = activeStudents.filter(s => studentIds.includes(s.id));
         }
 
         if (targetStudents.length === 0) {
@@ -392,7 +396,7 @@ const GestionPracticaView: React.FC<GestionPracticaViewProps> = ({
         if (!editedService) return;
         downloadServicePlanningPdf({
             service: editedService,
-            students,
+            students: activeStudents,
             practiceGroups,
             serviceRoles,
             teacherData,
@@ -406,7 +410,7 @@ const GestionPracticaView: React.FC<GestionPracticaViewProps> = ({
         downloadServiceEvaluationPdf({
             service: editedService,
             evaluation: editedEvaluation,
-            students,
+            students: activeStudents,
             practiceGroups,
             serviceRoles,
             teacherData,
@@ -481,9 +485,9 @@ const GestionPracticaView: React.FC<GestionPracticaViewProps> = ({
         const assignedGroups = (practiceGroups || []).filter(g => assignedGroupIds.includes(g.id)).sort((a, b) => (b.name || '').localeCompare(a.name || ''));
         return assignedGroups.map(group => ({
             group,
-            students: (students || []).filter(s => (group.studentIds || []).includes(s.id)).sort((a, b) => (a.apellido1 || '').localeCompare(b.apellido1 || '') || (a.nombre || '').localeCompare(b.nombre || ''))
+            students: activeStudents.filter(s => (group.studentIds || []).includes(s.id)).sort((a, b) => (a.apellido1 || '').localeCompare(b.apellido1 || '') || (a.nombre || '').localeCompare(b.nombre || ''))
         }));
-    }, [editedService, practiceGroups, students]);
+    }, [editedService, practiceGroups, activeStudents]);
     
     const handleStudentRoleChange = (studentId: string, roleId: string | null) => {
         if (!editedService || editedService.isLocked) return;
@@ -608,7 +612,7 @@ const GestionPracticaView: React.FC<GestionPracticaViewProps> = ({
                     <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-6 gap-y-4">
                         {principalRoles.map(role => {
                             const assignment = (editedService.studentRoles || []).find(sr => sr.roleId === role.id);
-                            const student = assignment ? (students || []).find(s => s.id === assignment.studentId) : null;
+                            const student = assignment ? activeStudents.find(s => s.id === assignment.studentId) : null;
                             return (
                                 <div key={role.id} className="flex flex-col gap-1">
                                     <span className="text-xs font-semibold uppercase tracking-wider text-gray-500">{role.name}</span>
@@ -657,14 +661,14 @@ const GestionPracticaView: React.FC<GestionPracticaViewProps> = ({
                                     editedService={editedService}
                                     setEditedService={setEditedService}
                                     isLocked={isLocked}
-                                    students={students}
+                                    students={activeStudents}
                                 />
                             ) : (
                                 <div className="bg-white p-6 rounded-lg shadow-sm">
                                     <h3 className="text-xl font-bold mb-4 text-gray-700">Asignación de Puestos por Elaboración</h3>
                                     <div className="space-y-6">
                                         {(editedService.agrupaciones || []).map((agrupacion, index) => {
-                                            const studentsInAgrupacion = (students || [])
+                                            const studentsInAgrupacion = activeStudents
                                                 .filter(s => (agrupacion.studentIds || []).includes(s.id))
                                                 .sort((a, b) => (a.apellido1 || '').localeCompare(b.apellido1 || '') || (a.nombre || '').localeCompare(b.nombre || ''));
 
@@ -775,7 +779,7 @@ const GestionPracticaView: React.FC<GestionPracticaViewProps> = ({
                            service={editedService}
                            evaluation={editedEvaluation}
                            onEvaluationChange={setEditedEvaluation}
-                           students={students}
+                           students={activeStudents}
                            practiceGroups={practiceGroups}
                            entryExitRecords={entryExitRecords}
                            isLocked={isLocked}

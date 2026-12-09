@@ -119,9 +119,13 @@ const getGradeForActivity = (
 
 const GradesMatrix: React.FC<{
     instrument: InstrumentoEvaluacion;
-}> = ({ instrument }) => {
-    const { students, instrumentGrades, setInstrumentGrades, calculatedStudentGrades, addToast, teacherData, instituteData } = useAppContext();
-    const sortedStudents = useMemo(() => [...students].sort((a,b) => a.apellido1.localeCompare(b.apellido1)), [students]);
+    module: 'pc' | 'optativa' | 'proyecto';
+}> = ({ instrument, module }) => {
+    const { students, instrumentGrades, setInstrumentGrades, calculatedStudentGrades, addToast, teacherData, instituteData, isStudentConvalidated } = useAppContext();
+    const sortedStudents = useMemo(
+        () => [...students].filter(s => !isStudentConvalidated(s.id, module)).sort((a,b) => a.apellido1.localeCompare(b.apellido1)),
+        [students, module, isStudentConvalidated]
+    );
     
     const isCalculatedInstrument = useMemo(() => {
         const name = instrument.nombre.toLowerCase();
@@ -639,7 +643,7 @@ const InstrumentosView: React.FC<InstrumentosViewProps> = ({ module }) => {
                                 {isExpanded && (
                                     <div className="p-4 bg-gray-50 border-t">
                                         <h4 className="font-semibold text-md mb-2 text-gray-700">Desglose de Notas del Instrumento: {inst.nombre}</h4>
-                                        <GradesMatrix instrument={inst} />
+                                        <GradesMatrix instrument={inst} module={module} />
                                     </div>
                                 )}
                             </div>

@@ -23,7 +23,11 @@ const PERIODS: { key: ExamPeriod; label: string; shortLabel: string; isFinalForm
 ];
 
 const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMode, setIsFocusMode }) => {
-    const { students, practicalExamEvaluations, handleSavePracticalExam, teacherData, instituteData, addToast } = useAppContext();
+    const { students, practicalExamEvaluations, handleSavePracticalExam, teacherData, instituteData, addToast, isStudentConvalidated } = useAppContext();
+
+    const activeStudents = useMemo(() => {
+        return students.filter(s => !isStudentConvalidated(s.id, 'pc'));
+    }, [students, isStudentConvalidated]);
     
     const [activePeriod, setActivePeriod] = useState<ExamPeriod>('t2'); // Defaults to the newly updated Examen Final!
     const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
@@ -31,6 +35,12 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
     const [currentEvaluation, setCurrentEvaluation] = useState<PracticalExamEvaluation | null>(null);
     const [isTabletModeOpen, setIsTabletModeOpen] = useState(false);
     const [isDirectModalOpen, setIsDirectModalOpen] = useState(false);
+
+    useEffect(() => {
+        if (selectedStudentId && !activeStudents.some(s => s.id === selectedStudentId)) {
+            setSelectedStudentId(null);
+        }
+    }, [activeStudents, selectedStudentId]);
 
     const handleUpdateHeaderData = (updates: any) => {
         if (!currentEvaluation) return;
@@ -59,13 +69,13 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
     }, [practicalExamEvaluations, activePeriod]);
 
     const filteredStudents = useMemo(() => {
-        return students
+        return activeStudents
             .filter(student => {
                 const fullName = `${student.nombre} ${student.apellido1} ${student.apellido2}`.toLowerCase();
                 return fullName.includes(searchTerm.toLowerCase());
             })
             .sort((a, b) => a.apellido1.localeCompare(b.apellido1));
-    }, [students, searchTerm]);
+    }, [activeStudents, searchTerm]);
 
     // Calculate score for 1º Trimestre (Classic RA Rubric)
     const calculateT1Score = useCallback((evaluation: PracticalExamEvaluation | null): number => {
@@ -216,7 +226,7 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
 
     const handleDownloadPdf = () => {
         if (!currentEvaluation || !selectedStudentId) return;
-        const student = students.find(s => s.id === selectedStudentId);
+        const student = activeStudents.find(s => s.id === selectedStudentId);
         if (!student) return;
 
         downloadFinalPracticalExamPdf({
@@ -624,7 +634,7 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
             );
         }
 
-        const student = students.find(s => s.id === selectedStudentId);
+        const student = activeStudents.find(s => s.id === selectedStudentId);
         if (!student) return null;
 
         if (currentPeriodConfig.isFinalFormat) {
@@ -776,7 +786,7 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
             <TabletModeView
                 isOpen={isTabletModeOpen}
                 onClose={() => setIsTabletModeOpen(false)}
-                students={students}
+                students={activeStudents}
                 selectedStudentId={selectedStudentId}
                 onSelectStudent={setSelectedStudentId}
                 currentEvaluation={currentEvaluation}

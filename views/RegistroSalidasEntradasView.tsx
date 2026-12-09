@@ -4,7 +4,11 @@ import { useAppContext } from '../context/AppContext';
 import { generateEntryExitPDF } from '../services/reportGenerator';
 
 const RegistroSalidasEntradasView: React.FC = () => {
-  const { students, handleSaveEntryExitRecord, teacherData, instituteData } = useAppContext();
+  const { students, handleSaveEntryExitRecord, teacherData, instituteData, isStudentConvalidated } = useAppContext();
+
+  const activeStudents = useMemo(() => {
+    return students.filter(s => !isStudentConvalidated(s.id, 'pc'));
+  }, [students, isStudentConvalidated]);
   
   const [selectedStudents, setSelectedStudents] = useState<Set<string>>(new Set());
   const [searchTerm, setSearchTerm] = useState('');
@@ -13,11 +17,11 @@ const RegistroSalidasEntradasView: React.FC = () => {
   const [recordDate, setRecordDate] = useState(new Date().toISOString().split('T')[0]);
 
   const filteredStudents = useMemo(() => {
-    return students.filter(student => {
+    return activeStudents.filter(student => {
       const fullName = `${student.nombre} ${student.apellido1} ${student.apellido2}`.toLowerCase();
       return fullName.includes(searchTerm.toLowerCase());
     }).sort((a,b) => a.apellido1.localeCompare(b.apellido1));
-  }, [students, searchTerm]);
+  }, [activeStudents, searchTerm]);
   
   const handleStudentSelect = (studentId: string) => {
     setSelectedStudents(prev => {
@@ -65,7 +69,7 @@ const RegistroSalidasEntradasView: React.FC = () => {
                 new Date(recordDate).toLocaleDateString('es-ES'),
                 recordType,
                 reason,
-                students.filter(s => selectedStudents.has(s.id)).map(s => `${s.apellido1} ${s.apellido2}, ${s.nombre}`),
+                activeStudents.filter(s => selectedStudents.has(s.id)).map(s => `${s.apellido1} ${s.apellido2}, ${s.nombre}`),
                 teacherData,
                 instituteData
             )}
@@ -122,7 +126,7 @@ const RegistroSalidasEntradasView: React.FC = () => {
           </div>
           <div className="mb-8">
              <h3 className="text-sm font-medium text-gray-700 mb-2">Alumnos Seleccionados ({selectedStudents.size})</h3>
-             {selectedStudents.size === 0 ? (<p className="text-sm text-gray-500">Selecciona alumnos de la lista de la izquierda.</p>) : (<div className="text-sm text-gray-800 max-h-24 overflow-y-auto">{students.filter(s => selectedStudents.has(s.id)).map(s => <p key={s.id}>- {`${s.apellido1} ${s.apellido2}, ${s.nombre}`}</p>)}</div>)}
+             {selectedStudents.size === 0 ? (<p className="text-sm text-gray-500">Selecciona alumnos de la lista de la izquierda.</p>) : (<div className="text-sm text-gray-800 max-h-24 overflow-y-auto">{activeStudents.filter(s => selectedStudents.has(s.id)).map(s => <p key={s.id}>- {`${s.apellido1} ${s.apellido2}, ${s.nombre}`}</p>)}</div>)}
           </div>
           <button onClick={handleSave} className="w-full flex items-center justify-center bg-green-500 text-white font-bold py-3 px-4 rounded-lg hover:bg-green-600 transition"><SaveIcon className="w-5 h-5 mr-2" />Guardar Registro</button>
         </div>

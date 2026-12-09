@@ -34,7 +34,12 @@ export const ModalNotasExamenesPracticos: React.FC<ModalNotasExamenesPracticosPr
         practicalExamEvaluations,
         setPracticalExamEvaluations,
         addToast,
+        isStudentConvalidated,
     } = useAppContext();
+
+    const activeStudents = useMemo(() => {
+        return students.filter(s => !isStudentConvalidated(s.id, 'pc'));
+    }, [students, isStudentConvalidated]);
 
     const [selectedPeriod, setSelectedPeriod] = useState<ExamPeriod>(initialPeriod);
     const [draftByPeriod, setDraftByPeriod] = useState<Partial<Record<ExamPeriod, Record<string, number | null>>>>({});
@@ -55,7 +60,7 @@ export const ModalNotasExamenesPracticos: React.FC<ModalNotasExamenesPracticosPr
         const initialDrafts: Partial<Record<ExamPeriod, Record<string, number | null>>> = {};
         PRACTICAL_PERIODS.forEach(p => {
             const periodMap: Record<string, number | null> = {};
-            students.forEach(st => {
+            activeStudents.forEach(st => {
                 const existing = practicalExamEvaluations.find(
                     e => e.studentId === st.id && e.examPeriod === p.key
                 );
@@ -64,11 +69,11 @@ export const ModalNotasExamenesPracticos: React.FC<ModalNotasExamenesPracticosPr
             initialDrafts[p.key] = periodMap;
         });
         setDraftByPeriod(initialDrafts);
-    }, [isOpen, initialPeriod, students, practicalExamEvaluations]);
+    }, [isOpen, initialPeriod, activeStudents, practicalExamEvaluations]);
 
     const sortedStudents = useMemo(() => {
-        return [...students].sort((a, b) => a.apellido1.localeCompare(b.apellido1));
-    }, [students]);
+        return [...activeStudents].sort((a, b) => a.apellido1.localeCompare(b.apellido1));
+    }, [activeStudents]);
 
     const filteredStudents = useMemo(() => {
         if (!searchTerm.trim()) return sortedStudents;
@@ -364,7 +369,7 @@ export const ModalNotasExamenesPracticos: React.FC<ModalNotasExamenesPracticosPr
                 <div className="px-5 py-2.5 bg-slate-100 border-b border-gray-200 flex flex-wrap items-center justify-between text-xs text-gray-700 gap-4">
                     <div className="flex items-center gap-4">
                         <span className="font-semibold text-gray-900">
-                            Evaluados: <span className="text-emerald-700 font-bold">{stats.totalEvaluados} / {students.length}</span>
+                            Evaluados: <span className="text-emerald-700 font-bold">{stats.totalEvaluados} / {activeStudents.length}</span>
                         </span>
                         <span className="font-semibold text-gray-900">
                             Media: <span className="text-teal-700 font-bold">{stats.media}</span>

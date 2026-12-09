@@ -32,8 +32,13 @@ export const ModalNotasExamenesTeoricos: React.FC<ModalNotasExamenesTeoricosProp
         pcInstrumentosEvaluacion,
         optativaInstrumentosEvaluacion,
         proyectoInstrumentosEvaluacion,
-        addToast 
+        addToast,
+        isStudentConvalidated
     } = useAppContext();
+
+    const activeStudents = useMemo(() => {
+        return students.filter(s => !isStudentConvalidated(s.id, module));
+    }, [students, isStudentConvalidated, module]);
 
     const instrumentos = useMemo(() => {
         if (module === 'optativa') return optativaInstrumentosEvaluacion;
@@ -99,7 +104,7 @@ export const ModalNotasExamenesTeoricos: React.FC<ModalNotasExamenesTeoricosProp
     useEffect(() => {
         if (!selectedActivityId) return;
         const initial: Record<string, { normal: number | null; rec1: number | null; rec2: number | null }> = {};
-        students.forEach(st => {
+        activeStudents.forEach(st => {
             const g = instrumentGrades[st.id]?.[selectedActivityId];
             if (typeof g === 'object' && g !== null && 'normal' in g) {
                 initial[st.id] = {
@@ -114,11 +119,11 @@ export const ModalNotasExamenesTeoricos: React.FC<ModalNotasExamenesTeoricosProp
             }
         });
         setLocalGrades(initial);
-    }, [selectedActivityId, students, instrumentGrades]);
+    }, [selectedActivityId, activeStudents, instrumentGrades]);
 
     const sortedStudents = useMemo(() => {
-        return [...students].sort((a, b) => a.apellido1.localeCompare(b.apellido1));
-    }, [students]);
+        return [...activeStudents].sort((a, b) => a.apellido1.localeCompare(b.apellido1));
+    }, [activeStudents]);
 
     const filteredStudents = useMemo(() => {
         if (!searchTerm.trim()) return sortedStudents;
@@ -360,7 +365,7 @@ export const ModalNotasExamenesTeoricos: React.FC<ModalNotasExamenesTeoricosProp
                 <div className="px-5 py-2.5 bg-slate-100 border-b border-gray-200 flex flex-wrap items-center justify-between text-xs text-gray-700 gap-4">
                     <div className="flex items-center gap-4">
                         <span className="font-semibold text-gray-900">
-                            Evaluados: <span className="text-blue-700 font-bold">{stats.totalEvaluados} / {students.length}</span>
+                            Evaluados: <span className="text-blue-700 font-bold">{stats.totalEvaluados} / {activeStudents.length}</span>
                         </span>
                         <span className="font-semibold text-gray-900">
                             Media: <span className="text-indigo-700 font-bold">{stats.media}</span>

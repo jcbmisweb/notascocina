@@ -1,12 +1,36 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import * as XLSX from 'xlsx';
 import { useAppContext } from '../context/AppContext';
-import { InstrumentoEvaluacion } from '../types';
+import { InstrumentoEvaluacion, Student } from '../types';
 import StatCard from '../components/StatCard';
 import ActionCard from '../components/ActionCard';
-import { FileTextIcon, BookOpenIcon, PencilIcon, ClipboardListIcon, RotateCcwIcon, UsersIcon, CheckIcon, AlertTriangleIcon, RefreshCwIcon, ChefHatIcon } from '../components/icons';
+import {
+    FileTextIcon,
+    BookOpenIcon,
+    PencilIcon,
+    ClipboardListIcon,
+    RotateCcwIcon,
+    UsersIcon,
+    AlertTriangleIcon,
+    RefreshCwIcon,
+    ChefHatIcon,
+    SearchIcon,
+} from '../components/icons';
 import { ModalNotasExamenesTeoricos } from '../components/ModalNotasExamenesTeoricos';
 import { ModalNotasExamenesPracticos } from '../components/ModalNotasExamenesPracticos';
 import { StudentAvatar, formatStudentFullName } from '../components/StudentAvatar';
+import { ExportButtons } from '../components/ExportButtons';
+import {
+    calculateStudentPeriodAverages,
+    calculateModularGrades,
+    calculateStudentPcGradeComplete,
+} from '../services/gradeCalculator';
+import {
+    calculateProyectoStudentAnalytics,
+    getNumericValue,
+} from '../services/academicAnalytics';
 
 interface ModuleDashboardViewProps {
     module: 'pc' | 'optativa' | 'proyecto';
@@ -16,7 +40,64 @@ interface ModuleDashboardViewProps {
 const MODULE_NAMES: Record<string, string> = {
     pc: 'Productos Culinarios',
     optativa: 'Optativa: Cocina Sostenible',
-    proyecto: 'Proyecto Intermodular'
+    proyecto: 'Proyecto Intermodular',
+};
+
+interface PcBreakdown {
+    t1Ex1: number | null;
+    t1Ex2: number | null;
+    t1Serv: number | null;
+    t1Prac: number | null;
+    t2Ex1: number | null;
+    t2Ex2: number | null;
+    t2Serv: number | null;
+    t2Prac: number | null;
+}
+
+interface StudentModuleRow {
+    student: Student;
+    t1: number | null;
+    t2: number | null;
+    t3: number | null;
+    rec: number | null;
+    finalGrade: number | null;
+    // PC specific
+    femDisplay?: string;
+    isFailedAcademic?: boolean;
+    pcBreakdown?: PcBreakdown;
+    // Proyecto specific
+    groupName?: string | null;
+    groupColorClass?: string;
+    isCoord?: boolean;
+    effectiveGrupal?: number | null;
+    effectiveInd?: number | null;
+    hasIssue?: boolean;
+    motivoAjuste?: string;
+}
+
+const formatScore = (val: number | null | undefined): string => {
+    if (val === null || val === undefined || isNaN(val)) return '-';
+    return val.toFixed(2);
+};
+
+const getScoreClass = (val: number | null | undefined, isFinal = false): string => {
+    if (val === null || val === undefined || isNaN(val)) return 'text-gray-400 font-normal';
+    if (val < 5) return isFinal ? 'text-red-600 font-bold' : 'text-red-600 font-semibold';
+    return isFinal ? 'text-emerald-700 font-bold' : 'text-gray-900 font-semibold';
+};
+
+const calcColumnSummary = (values: (number | null | undefined)[]) => {
+    const valid = values.filter((v): v is number => v !== null && v !== undefined && !isNaN(v));
+    if (valid.length === 0) {
+        return { avg: null as number | null, passed: 0, evaluated: 0 };
+    }
+    const sum = valid.reduce((acc, v) => acc + v, 0);
+    const passed = valid.filter(v => v >= 5).length;
+    return {
+        avg: sum / valid.length,
+        passed,
+        evaluated: valid.length,
+    };
 };
 
 const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNavigate }) => {
@@ -25,25 +106,40 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
     const [isExamModalOpen, setIsExamModalOpen] = useState(false);
     const [isPracticalModalOpen, setIsPracticalModalOpen] = useState(false);
 
+    // Table controls
+    const [searchTerm, setSearchTerm] = useState('');
+    const [selectedGroup, setSelectedGroup] = useState<string>('all');
+    const [viewMode, setViewMode] = useState<'trimesters' | 'details'>('trimesters');
+
+    useEffect(() => {
+        setSearchTerm('');
+        setSelectedGroup('all');
+        setViewMode('trimesters');
+    }, [module]);
+
     const [
         resultadosAprendizaje,
         criteriosEvaluacion,
         instrumentosEvaluacion,
-        unidadesTrabajo
+        unidadesTrabajo,
     ] = useMemo(() => {
-        if (module === 'optativa') return [
-            context.optativaResultadosAprendizaje,
-            context.optativaCriteriosEvaluacion,
-            context.optativaInstrumentosEvaluacion,
-            context.optativaUnidadesTrabajo,
-        ];
-        if (module === 'proyecto') return [
-            context.proyectoResultadosAprendizaje,
-            context.proyectoCriteriosEvaluacion,
-            context.proyectoInstrumentosEvaluacion,
-            context.proyectoUnidadesTrabajo,
-        ];
-        return [ // default PC
+        if (module === 'optativa') {
+            return [
+                context.optativaResultadosAprendizaje,
+                context.optativaCriteriosEvaluacion,
+                context.optativaInstrumentosEvaluacion,
+                context.optativaUnidadesTrabajo,
+            ];
+        }
+        if (module === 'proyecto') {
+            return [
+                context.proyectoResultadosAprendizaje,
+                context.proyectoCriteriosEvaluacion,
+                context.proyectoInstrumentosEvaluacion,
+                context.proyectoUnidadesTrabajo,
+            ];
+        }
+        return [
             context.pcResultadosAprendizaje,
             context.pcCriteriosEvaluacion,
             context.pcInstrumentosEvaluacion,
@@ -51,17 +147,253 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
         ];
     }, [module, context]);
 
-    const stats = useMemo(() => ({
-        numRAs: Object.keys(resultadosAprendizaje || {}).length,
-        numCriterios: Object.keys(criteriosEvaluacion || {}).length,
-        numUTs: Object.keys(unidadesTrabajo || {}).length,
-        numInstrumentos: Object.keys(instrumentosEvaluacion || {}).length,
-    }), [resultadosAprendizaje, criteriosEvaluacion, unidadesTrabajo, instrumentosEvaluacion]);
+    const stats = useMemo(
+        () => ({
+            numRAs: Object.keys(resultadosAprendizaje || {}).length,
+            numCriterios: Object.keys(criteriosEvaluacion || {}).length,
+            numUTs: Object.keys(unidadesTrabajo || {}).length,
+            numInstrumentos: Object.keys(instrumentosEvaluacion || {}).length,
+        }),
+        [resultadosAprendizaje, criteriosEvaluacion, unidadesTrabajo, instrumentosEvaluacion]
+    );
 
     const moduleName = MODULE_NAMES[module];
 
+    // Active (non-convalidated) students sorted alphabetically by surname
+    const activeStudents = useMemo(() => {
+        return [...context.students]
+            .filter(student => !context.isStudentConvalidated(student.id, module))
+            .sort((a, b) => formatStudentFullName(a).localeCompare(formatStudentFullName(b), 'es'));
+    }, [context.students, context.isStudentConvalidated, module]);
+
+    const availableGroups = useMemo(() => {
+        const set = new Set<string>();
+        activeStudents.forEach(s => {
+            if (s.grupo && s.grupo.trim()) set.add(s.grupo.trim());
+        });
+        return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
+    }, [activeStudents]);
+
+    // Calculate accurate trimester and final grades for each active student (matching FichaAlumno & GestionAcademica)
+    const studentRows: StudentModuleRow[] = useMemo(() => {
+        const examInstrument = (Object.values(context.pcInstrumentosEvaluacion || {}) as InstrumentoEvaluacion[]).find(
+            inst => inst.nombre?.toLowerCase() === 'examen' || inst.id?.toLowerCase() === 'examen'
+        );
+
+        const getPcExamScore = (studentId: string, periodKey: 't1' | 't2', index: 0 | 1): number | null => {
+            if (examInstrument) {
+                const activitiesInPeriod = (examInstrument.activities || []).filter(a => a.trimester === periodKey);
+                const activity = activitiesInPeriod[index];
+                if (activity) {
+                    const direct = getNumericValue(context.instrumentGrades[studentId]?.[activity.id]);
+                    if (direct !== null) return direct;
+                }
+            }
+            const manualKey = index === 0 ? 'examen1' : 'examen2';
+            const manualVal = context.academicGrades[studentId]?.[periodKey]?.manualGrades?.[manualKey];
+            return getNumericValue(manualVal);
+        };
+
+        return activeStudents.map(student => {
+            if (module === 'pc') {
+                const periodAverages = calculateStudentPeriodAverages(
+                    context.academicGrades[student.id],
+                    context.calculatedStudentGrades[student.id],
+                    student.id,
+                    context.instrumentGrades,
+                    context.pcInstrumentosEvaluacion
+                );
+                const complete = calculateStudentPcGradeComplete(
+                    periodAverages,
+                    context.femConfigs[student.id],
+                    context.pcFemSettings
+                );
+
+                let femDisplay = 'No aplica';
+                if (complete.isFctActive) {
+                    femDisplay = 'FCT (No modifica)';
+                } else if (complete.isFemActive && complete.femGrade !== null) {
+                    femDisplay = complete.isFailedAcademic
+                        ? `FEM ${complete.femGrade.toFixed(2)} (PC < 5)`
+                        : `FEM ${complete.femGrade.toFixed(2)}`;
+                }
+
+                const calc = context.calculatedStudentGrades[student.id];
+
+                return {
+                    student,
+                    t1: periodAverages.t1 ?? null,
+                    t2: periodAverages.t2 ?? null,
+                    t3: null,
+                    rec: periodAverages.rec ?? null,
+                    finalGrade: complete.finalGrade ?? null,
+                    femDisplay,
+                    isFailedAcademic: complete.isFailedAcademic,
+                    pcBreakdown: {
+                        t1Ex1: getPcExamScore(student.id, 't1', 0),
+                        t1Ex2: getPcExamScore(student.id, 't1', 1),
+                        t1Serv: calc?.serviceAverages?.t1 ?? null,
+                        t1Prac: calc?.practicalExams?.t1 ?? null,
+                        t2Ex1: getPcExamScore(student.id, 't2', 0),
+                        t2Ex2: getPcExamScore(student.id, 't2', 1),
+                        t2Serv: calc?.serviceAverages?.t2 ?? null,
+                        t2Prac: calc?.practicalExams?.t2 ?? null,
+                    },
+                };
+            }
+
+            if (module === 'optativa') {
+                const modCalc = calculateModularGrades(
+                    student.id,
+                    context.instrumentGrades,
+                    context.optativaInstrumentosEvaluacion,
+                    context.calculatedStudentGrades[student.id]
+                );
+                const storedOpt =
+                    context.courseGrades[student.id]?.['Optativa'] ||
+                    context.courseGrades[student.id]?.['optativa'] ||
+                    context.courseGrades[student.id]?.['Optativo'] ||
+                    context.courseGrades[student.id]?.['Cocina Sostenible'] ||
+                    {};
+
+                const t1 = modCalc.t1 ?? getNumericValue(storedOpt.t1);
+                const t2 = modCalc.t2 ?? getNumericValue(storedOpt.t2);
+                const t3 = modCalc.t3 ?? getNumericValue(storedOpt.t3);
+                const rec = getNumericValue(storedOpt.rec);
+
+                const validTrims = [t1, t2, t3].filter((g): g is number => g !== null && !isNaN(g));
+                const ordinaryFinal =
+                    modCalc.final ??
+                    (validTrims.length > 0
+                        ? validTrims.reduce((a, b) => a + b, 0) / validTrims.length
+                        : getNumericValue((storedOpt as any).final));
+
+                const finalGrade = rec !== null ? rec : ordinaryFinal;
+
+                return {
+                    student,
+                    t1,
+                    t2,
+                    t3,
+                    rec,
+                    finalGrade,
+                };
+            }
+
+            // Proyecto Intermodular
+            const proyAnalytics = calculateProyectoStudentAnalytics(
+                student.id,
+                context.proyectoGroups,
+                context.proyectoEvaluations,
+                context.courseGrades
+            );
+            const modCalc = calculateModularGrades(
+                student.id,
+                context.instrumentGrades,
+                context.proyectoInstrumentosEvaluacion,
+                context.calculatedStudentGrades[student.id]
+            );
+            const storedProy =
+                context.courseGrades[student.id]?.['Proyecto'] ||
+                context.courseGrades[student.id]?.['proyecto'] ||
+                context.courseGrades[student.id]?.['Proyecto Intermodular'] ||
+                {};
+
+            const t1 = modCalc.t1 ?? getNumericValue(storedProy.t1);
+            const t2 = modCalc.t2 ?? getNumericValue(storedProy.t2);
+            const t3 = proyAnalytics.finalGrade ?? modCalc.t3 ?? getNumericValue(storedProy.t3);
+            const rec = getNumericValue(storedProy.rec);
+
+            const validTrims = [t1, t2, t3].filter((g): g is number => g !== null && !isNaN(g));
+            const ordinaryFinal =
+                proyAnalytics.finalGrade ??
+                modCalc.final ??
+                getNumericValue((storedProy as any).final) ??
+                (validTrims.length > 0 ? validTrims.reduce((a, b) => a + b, 0) / validTrims.length : null);
+
+            const ev = context.proyectoEvaluations?.studentEvaluations?.[student.id];
+            const grp = context.proyectoGroups.find(g => (g.studentIds || []).includes(student.id));
+            const isCoord = grp?.coordinadorId === student.id;
+            const effectiveGrupal =
+                ev?.notaGrupal ?? (grp ? context.proyectoEvaluations?.groupGrades?.[grp.id] ?? null : null);
+            const effectiveInd = ev?.notaIndividual ?? null;
+            const hasIssue = Boolean(ev && (!ev.collaborated || Boolean(ev.motivoAjuste)));
+            const finalGrade =
+                rec !== null
+                    ? rec
+                    : ordinaryFinal ?? (ev?.finalGrade !== undefined && ev?.finalGrade !== null ? Number(ev.finalGrade) : null);
+
+            return {
+                student,
+                t1,
+                t2,
+                t3,
+                rec,
+                finalGrade,
+                groupName: grp?.name ?? null,
+                groupColorClass: grp?.color?.split(' ')[0] || 'bg-purple-500',
+                isCoord,
+                effectiveGrupal: effectiveGrupal !== null ? Number(effectiveGrupal) : null,
+                effectiveInd: effectiveInd !== null ? Number(effectiveInd) : null,
+                hasIssue,
+                motivoAjuste: ev?.motivoAjuste,
+            };
+        });
+    }, [
+        activeStudents,
+        module,
+        context.academicGrades,
+        context.calculatedStudentGrades,
+        context.instrumentGrades,
+        context.pcInstrumentosEvaluacion,
+        context.optativaInstrumentosEvaluacion,
+        context.proyectoInstrumentosEvaluacion,
+        context.femConfigs,
+        context.pcFemSettings,
+        context.courseGrades,
+        context.proyectoGroups,
+        context.proyectoEvaluations,
+    ]);
+
+    const hasOptativaT3 = useMemo(() => {
+        if (module !== 'optativa') return false;
+        return studentRows.some(r => r.t3 !== null);
+    }, [module, studentRows]);
+
+    const showT3Column = module === 'proyecto' || hasOptativaT3;
+
+    // Filter rows by search & group
+    const filteredRows = useMemo(() => {
+        const q = searchTerm.trim().toLowerCase();
+        return studentRows.filter(row => {
+            if (selectedGroup !== 'all' && (row.student.grupo || '') !== selectedGroup) {
+                return false;
+            }
+            if (!q) return true;
+            const fullName = formatStudentFullName(row.student).toLowerCase();
+            const group = (row.student.grupo || '').toLowerCase();
+            const proyGroup = (row.groupName || '').toLowerCase();
+            return fullName.includes(q) || group.includes(q) || proyGroup.includes(q);
+        });
+    }, [studentRows, searchTerm, selectedGroup]);
+
+    // Summary stats across filtered rows
+    const summaryStats = useMemo(() => {
+        return {
+            t1: calcColumnSummary(filteredRows.map(r => r.t1)),
+            t2: calcColumnSummary(filteredRows.map(r => r.t2)),
+            t3: calcColumnSummary(filteredRows.map(r => r.t3)),
+            rec: calcColumnSummary(filteredRows.map(r => r.rec)),
+            final: calcColumnSummary(filteredRows.map(r => r.finalGrade)),
+        };
+    }, [filteredRows]);
+
     const handleResetCurriculum = async () => {
-        if (window.confirm(`¿Deseas restablecer los RAs, Criterios, UTs e Instrumentos oficiales para el módulo ${moduleName} y sincronizarlos con la nube?`)) {
+        if (
+            window.confirm(
+                `¿Deseas restablecer los RAs, Criterios, UTs e Instrumentos oficiales para el módulo ${moduleName} y sincronizarlos con la nube?`
+            )
+        ) {
             setIsResetting(true);
             try {
                 await context.handleResetModuleCurricularData(module);
@@ -71,12 +403,121 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
         }
     };
 
+    // Export current trimester grade list to PDF or Excel
+    const buildExportData = () => {
+        const headers: string[] = ['Nº', 'Alumno', 'Grupo'];
+        if (module === 'pc' && viewMode === 'details') {
+            headers.push(
+                'T1 Ex.1',
+                'T1 Ex.2',
+                'T1 Serv.',
+                'T1 Prác.',
+                'T2 Ex.1',
+                'T2 Ex.2',
+                'T2 Serv.',
+                'T2 Prác.',
+                'Nota Final'
+            );
+        } else if (module === 'proyecto' && viewMode === 'details') {
+            headers.push('Restaurante / Equipo', 'Nota Grupal', 'Nota Indiv.', 'Observación', 'Nota Final');
+        } else {
+            if (module === 'proyecto') headers.push('Restaurante / Equipo');
+            headers.push('1º Trimestre', '2º Trimestre');
+            if (showT3Column) headers.push('3º Trimestre');
+            headers.push('Recuperación');
+            if (module === 'pc') headers.push('Prácticas (FEM/FCT)');
+            headers.push('Nota Final');
+        }
+
+        const rows = filteredRows.map((row, idx) => {
+            const base = [String(idx + 1), formatStudentFullName(row.student), row.student.grupo || '-'];
+            if (module === 'pc' && viewMode === 'details') {
+                const b = row.pcBreakdown;
+                return [
+                    ...base,
+                    formatScore(b?.t1Ex1),
+                    formatScore(b?.t1Ex2),
+                    formatScore(b?.t1Serv),
+                    formatScore(b?.t1Prac),
+                    formatScore(b?.t2Ex1),
+                    formatScore(b?.t2Ex2),
+                    formatScore(b?.t2Serv),
+                    formatScore(b?.t2Prac),
+                    formatScore(row.finalGrade),
+                ];
+            }
+            if (module === 'proyecto' && viewMode === 'details') {
+                return [
+                    ...base,
+                    row.groupName || 'Sin grupo',
+                    formatScore(row.effectiveGrupal),
+                    formatScore(row.effectiveInd),
+                    row.hasIssue ? row.motivoAjuste || 'No colaboró' : 'Normal',
+                    formatScore(row.finalGrade),
+                ];
+            }
+            if (module === 'proyecto') {
+                base.push(row.groupName || 'Sin grupo');
+            }
+            base.push(formatScore(row.t1), formatScore(row.t2));
+            if (showT3Column) base.push(formatScore(row.t3));
+            base.push(formatScore(row.rec));
+            if (module === 'pc') base.push(row.femDisplay || 'No aplica');
+            base.push(formatScore(row.finalGrade));
+            return base;
+        });
+
+        return { headers, rows };
+    };
+
+    const handleExportPdf = () => {
+        const { headers, rows } = buildExportData();
+        const doc = new jsPDF(headers.length > 8 ? 'l' : 'p', 'mm', 'a4');
+        const dateStr = new Date().toLocaleDateString('es-ES');
+
+        doc.setFontSize(14).setFont('helvetica', 'bold').setTextColor(30);
+        doc.text(`Notas por Trimestre — ${moduleName}`, 14, 16);
+        doc.setFontSize(9).setFont('helvetica', 'normal').setTextColor(100);
+        doc.text(
+            `${context.instituteData?.name || ''} · ${context.teacherData?.name || ''} · ${dateStr}`,
+            14,
+            22
+        );
+
+        autoTable(doc, {
+            startY: 28,
+            head: [headers],
+            body: rows,
+            theme: 'grid',
+            headStyles: { fillColor: [30, 41, 59], textColor: 255, fontSize: 8, fontStyle: 'bold' },
+            styles: { fontSize: 8, cellPadding: 2.2 },
+            columnStyles: {
+                0: { halign: 'center', cellWidth: 10 },
+                1: { halign: 'left' },
+            },
+        });
+
+        const safeMod = moduleName.replace(/[^a-zA-Z0-9]+/g, '_');
+        doc.save(`Notas_Trimestres_${safeMod}_${new Date().toISOString().slice(0, 10)}.pdf`);
+    };
+
+    const handleExportExcel = () => {
+        const { headers, rows } = buildExportData();
+        const wb = XLSX.utils.book_new();
+        const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+        XLSX.utils.book_append_sheet(wb, ws, 'Notas por Trimestre');
+        const safeMod = moduleName.replace(/[^a-zA-Z0-9]+/g, '_');
+        XLSX.writeFile(wb, `Notas_Trimestres_${safeMod}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    };
+
     return (
         <div>
             <header className="mb-8 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                 <div>
                     <h1 className="text-3xl font-bold text-gray-800">Resumen del Módulo: {moduleName}</h1>
-                    <p className="text-gray-500 mt-1">Visión general de la configuración, currículo y progreso del módulo.</p>
+                    <p className="text-gray-500 mt-1">
+                        Visión general de la configuración, currículo y notas por trimestre de cada alumno.
+                    </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2.5">
                     {module === 'proyecto' ? (
@@ -113,12 +554,14 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                         className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-gray-700 bg-white border border-gray-300 rounded-lg shadow-sm hover:bg-gray-50 hover:text-blue-600 transition disabled:opacity-50"
                         title="Restaura la estructura oficial de RAs, Criterios, UTs y asociaciones de este módulo"
                     >
-                        <RotateCcwIcon className={`w-4 h-4 ${isResetting ? 'animate-spin text-blue-600' : 'text-gray-500'}`} />
+                        <RotateCcwIcon
+                            className={`w-4 h-4 ${isResetting ? 'animate-spin text-blue-600' : 'text-gray-500'}`}
+                        />
                         {isResetting ? 'Restableciendo...' : 'Restablecer Currículo Oficial'}
                     </button>
                 </div>
             </header>
-            
+
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-6 mb-8">
                 <StatCard icon={FileTextIcon} title="Resultados de Aprendizaje" value={stats.numRAs} color="#8b5cf6" />
                 <StatCard icon={ClipboardListIcon} title="Criterios de Evaluación" value={stats.numCriterios} color="#3b82f6" />
@@ -126,259 +569,539 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                 <StatCard icon={PencilIcon} title="Instrumentos" value={stats.numInstrumentos} color="#f59e0b" />
             </div>
 
-            <div className="bg-white p-6 rounded-xl shadow-md">
-                <h2 className="text-2xl font-bold text-gray-800 mb-6">Acciones del Módulo</h2>
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
+            <div className="bg-white p-6 rounded-xl border border-gray-200 mb-6">
+                <h2 className="text-xl font-bold text-gray-800 mb-5">Acciones del Módulo</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-5">
                     {module === 'proyecto' ? (
                         <>
-                            <ActionCard icon={ClipboardListIcon} title="Evaluación de Proyecto" description="Poner notas grupales de restaurante y notas individuales con justificaciones" onClick={() => onNavigate('proyecto-evaluacion')} color="#7c3aed" />
-                            <ActionCard icon={UsersIcon} title="Definir Grupos de Proyecto" description="Crea restaurantes y equipos independientes de cocina" onClick={() => onNavigate('proyecto-grupos')} color="#9333ea" />
-                            <ActionCard icon={UsersIcon} title="Coevaluación Diabólica" description="Gestión de valoraciones cruzadas entre alumnos" onClick={() => onNavigate('proyecto-coevaluacion')} color="#dc2626" />
-                            <ActionCard icon={FileTextIcon} title="Gestionar RAs y Criterios" description="Define los resultados de aprendizaje" onClick={() => onNavigate(`${module}-ra`)} color="#8b5cf6" />
-                            <ActionCard icon={BookOpenIcon} title="Gestionar Unidades de Trabajo" description="Organiza las fases del proyecto" onClick={() => onNavigate(`${module}-ut`)} color="#10b981" />
-                            <ActionCard icon={PencilIcon} title="Gestionar Instrumentos" description="Configura los retos y fases del proyecto" onClick={() => onNavigate(`${module}-instrumentos`)} color="#f59e0b" />
+                            <ActionCard
+                                icon={ClipboardListIcon}
+                                title="Evaluación de Proyecto"
+                                description="Poner notas grupales de restaurante y notas individuales con justificaciones"
+                                onClick={() => onNavigate('proyecto-evaluacion')}
+                                color="#7c3aed"
+                            />
+                            <ActionCard
+                                icon={UsersIcon}
+                                title="Definir Grupos de Proyecto"
+                                description="Crea restaurantes y equipos independientes de cocina"
+                                onClick={() => onNavigate('proyecto-grupos')}
+                                color="#9333ea"
+                            />
+                            <ActionCard
+                                icon={UsersIcon}
+                                title="Coevaluación Diabólica"
+                                description="Gestión de valoraciones cruzadas entre alumnos"
+                                onClick={() => onNavigate('proyecto-coevaluacion')}
+                                color="#dc2626"
+                            />
+                            <ActionCard
+                                icon={FileTextIcon}
+                                title="Gestionar RAs y Criterios"
+                                description="Define los resultados de aprendizaje"
+                                onClick={() => onNavigate(`${module}-ra`)}
+                                color="#8b5cf6"
+                            />
+                            <ActionCard
+                                icon={BookOpenIcon}
+                                title="Gestionar Unidades de Trabajo"
+                                description="Organiza las fases del proyecto"
+                                onClick={() => onNavigate(`${module}-ut`)}
+                                color="#10b981"
+                            />
+                            <ActionCard
+                                icon={PencilIcon}
+                                title="Gestionar Instrumentos"
+                                description="Configura los retos y fases del proyecto"
+                                onClick={() => onNavigate(`${module}-instrumentos`)}
+                                color="#f59e0b"
+                            />
                         </>
                     ) : (
                         <>
-                            <ActionCard icon={PencilIcon} title="Notas Exámenes Teóricos" description="Acceso rápido para calificar exámenes teóricos sin candados" onClick={() => setIsExamModalOpen(true)} color="#2563eb" />
+                            <ActionCard
+                                icon={PencilIcon}
+                                title="Notas Exámenes Teóricos"
+                                description="Acceso rápido para calificar exámenes teóricos sin candados"
+                                onClick={() => setIsExamModalOpen(true)}
+                                color="#2563eb"
+                            />
                             {module === 'pc' && (
-                                <ActionCard icon={ClipboardListIcon} title="Notas Exámenes Prácticos" description="Introducir notas prácticas directamente o pegar desde Excel" onClick={() => setIsPracticalModalOpen(true)} color="#10b981" />
+                                <ActionCard
+                                    icon={ClipboardListIcon}
+                                    title="Notas Exámenes Prácticos"
+                                    description="Introducir notas prácticas directamente o pegar desde Excel"
+                                    onClick={() => setIsPracticalModalOpen(true)}
+                                    color="#10b981"
+                                />
                             )}
-                            <ActionCard icon={RefreshCwIcon} title="Rotación de Brigada" description="Cuadrante automático y sugerencias de puestos equitativos" onClick={() => onNavigate('pc-rotacion-brigada')} color="#059669" />
-                            <ActionCard icon={ChefHatIcon} title="Gestión Práctica" description="Planifica servicios, elaboraciones y temporizador de pase" onClick={() => onNavigate('pc-gestion-practica')} color="#d97706" />
-                            <ActionCard icon={FileTextIcon} title="Gestionar RAs y Criterios" description="Define los resultados de aprendizaje" onClick={() => onNavigate(`${module}-ra`)} color="#8b5cf6" />
-                            <ActionCard icon={BookOpenIcon} title="Gestionar Unidades de Trabajo" description="Organiza las unidades didácticas" onClick={() => onNavigate(`${module}-ut`)} color="#10b981" />
-                            <ActionCard icon={PencilIcon} title="Gestionar Instrumentos" description="Configura los instrumentos de evaluación" onClick={() => onNavigate(`${module}-instrumentos`)} color="#f59e0b" />
+                            <ActionCard
+                                icon={RefreshCwIcon}
+                                title="Rotación de Brigada"
+                                description="Cuadrante automático y sugerencias de puestos equitativos"
+                                onClick={() => onNavigate('pc-rotacion-brigada')}
+                                color="#059669"
+                            />
+                            <ActionCard
+                                icon={ChefHatIcon}
+                                title="Gestión Práctica"
+                                description="Planifica servicios, elaboraciones y temporizador de pase"
+                                onClick={() => onNavigate('pc-gestion-practica')}
+                                color="#d97706"
+                            />
+                            <ActionCard
+                                icon={FileTextIcon}
+                                title="Gestionar RAs y Criterios"
+                                description="Define los resultados de aprendizaje"
+                                onClick={() => onNavigate(`${module}-ra`)}
+                                color="#8b5cf6"
+                            />
+                            <ActionCard
+                                icon={BookOpenIcon}
+                                title="Gestionar Unidades de Trabajo"
+                                description="Organiza las unidades didácticas"
+                                onClick={() => onNavigate(`${module}-ut`)}
+                                color="#10b981"
+                            />
+                            <ActionCard
+                                icon={PencilIcon}
+                                title="Gestionar Instrumentos"
+                                description="Configura los instrumentos de evaluación"
+                                onClick={() => onNavigate(`${module}-instrumentos`)}
+                                color="#f59e0b"
+                            />
                         </>
                     )}
                 </div>
             </div>
 
-            {module === 'pc' && (
-                <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 mt-6 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900 shadow-xs">
-                    <div className="flex items-center gap-2.5">
-                        <span className="p-2 bg-blue-200 text-blue-800 rounded-lg">📝</span>
-                        <div>
-                            <span className="font-bold block">¿Quieres calificar o corregir exámenes teóricos?</span>
-                            <span className="text-blue-700">Utiliza la acción rápida para poner notas de examen sin bloqueos y con opción de pegado masivo desde Excel.</span>
+            {/* Main Trimester Grades Listing */}
+            <section className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+                {/* Section Header & Actions */}
+                <div className="p-6 border-b border-gray-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+                    <div>
+                        <h2 className="text-xl font-bold text-gray-900">
+                            Listado de Alumnos y Notas por Trimestre
+                        </h2>
+                        <p className="text-sm text-gray-500 mt-0.5">
+                            Consulta rápida de las calificaciones trimestrales y finales de los {activeStudents.length} alumnos activos en {moduleName}.
+                        </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                        {(module === 'pc' || module === 'proyecto') && (
+                            <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5">
+                                <button
+                                    type="button"
+                                    onClick={() => setViewMode('trimesters')}
+                                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition ${
+                                        viewMode === 'trimesters'
+                                            ? 'bg-white text-gray-900 border border-gray-200'
+                                            : 'text-gray-600 hover:text-gray-900'
+                                    }`}
+                                >
+                                    Por Trimestres
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setViewMode('details')}
+                                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition ${
+                                        viewMode === 'details'
+                                            ? 'bg-white text-gray-900 border border-gray-200'
+                                            : 'text-gray-600 hover:text-gray-900'
+                                    }`}
+                                >
+                                    {module === 'pc' ? 'Desglose Instrumentos' : 'Detalle Grupal / Retos'}
+                                </button>
+                            </div>
+                        )}
+
+                        {module === 'pc' && (
+                            <button
+                                onClick={() => setIsExamModalOpen(true)}
+                                className="text-xs font-semibold text-blue-700 hover:text-blue-900 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 transition inline-flex items-center gap-1.5"
+                            >
+                                <PencilIcon className="w-3.5 h-3.5" />
+                                Editar Exámenes
+                            </button>
+                        )}
+                        {module === 'proyecto' && (
+                            <button
+                                onClick={() => onNavigate('proyecto-evaluacion')}
+                                className="text-xs font-semibold text-purple-700 hover:text-purple-900 px-3 py-1.5 rounded-lg border border-purple-200 bg-purple-50 hover:bg-purple-100 transition inline-flex items-center gap-1.5"
+                            >
+                                <PencilIcon className="w-3.5 h-3.5" />
+                                Evaluar Proyecto
+                            </button>
+                        )}
+
+                        <ExportButtons onExportPdf={handleExportPdf} onExportExcel={handleExportExcel} />
+                    </div>
+                </div>
+
+                {/* Trimester Summary KPI Bar */}
+                <div className="px-6 py-4 bg-gray-50/70 border-b border-gray-200 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                    <div className="bg-white border border-gray-200 rounded-lg px-3.5 py-2.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                            1º Trimestre
+                        </p>
+                        <div className="flex items-baseline justify-between mt-1">
+                            <span className={`text-lg font-bold tabular-nums ${getScoreClass(summaryStats.t1.avg, true)}`}>
+                                {formatScore(summaryStats.t1.avg)}
+                            </span>
+                            <span className="text-xs text-gray-500 tabular-nums">
+                                {summaryStats.t1.evaluated > 0
+                                    ? `${summaryStats.t1.passed}/${summaryStats.t1.evaluated} aprob.`
+                                    : 'Sin notas'}
+                            </span>
                         </div>
                     </div>
-                    <button
-                        onClick={() => setIsExamModalOpen(true)}
-                        className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg shadow-xs transition whitespace-nowrap"
-                    >
-                        Abrir Calificador Rápido
-                    </button>
-                </div>
-            )}
 
-            {module === 'proyecto' && (
-                <div className="bg-purple-50 border border-purple-200 rounded-xl p-4 mt-6 flex flex-wrap items-center justify-between gap-3 text-xs text-purple-900 shadow-xs">
-                    <div className="flex items-center gap-2.5">
-                        <span className="p-2 bg-purple-200 text-purple-800 rounded-lg">🎯</span>
-                        <div>
-                            <span className="font-bold block">Evaluación de Proyecto por Restaurante / Equipos</span>
-                            <span className="text-purple-700">Pon una nota grupal que se distribuye a todo el equipo, y personaliza la nota individual de quien no colabore o destaque indicando el motivo.</span>
+                    <div className="bg-white border border-gray-200 rounded-lg px-3.5 py-2.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                            2º Trimestre
+                        </p>
+                        <div className="flex items-baseline justify-between mt-1">
+                            <span className={`text-lg font-bold tabular-nums ${getScoreClass(summaryStats.t2.avg, true)}`}>
+                                {formatScore(summaryStats.t2.avg)}
+                            </span>
+                            <span className="text-xs text-gray-500 tabular-nums">
+                                {summaryStats.t2.evaluated > 0
+                                    ? `${summaryStats.t2.passed}/${summaryStats.t2.evaluated} aprob.`
+                                    : 'Sin notas'}
+                            </span>
                         </div>
                     </div>
-                    <button
-                        onClick={() => onNavigate('proyecto-evaluacion')}
-                        className="px-3.5 py-1.5 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-lg shadow-xs transition whitespace-nowrap"
-                    >
-                        Ir a Evaluar Proyecto
-                    </button>
-                </div>
-            )}
 
-            <div className="bg-white p-6 rounded-xl shadow-md mt-6">
-                <div className="flex items-center justify-between mb-6">
-                    <h2 className="text-2xl font-bold text-gray-800">Listado de Alumnos y Notas</h2>
-                    {module === 'pc' && (
-                        <button
-                            onClick={() => setIsExamModalOpen(true)}
-                            className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1"
-                        >
-                            <PencilIcon className="w-3.5 h-3.5" /> Editar Exámenes Teóricos
-                        </button>
+                    {showT3Column && (
+                        <div className="bg-white border border-gray-200 rounded-lg px-3.5 py-2.5">
+                            <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                                3º Trimestre
+                            </p>
+                            <div className="flex items-baseline justify-between mt-1">
+                                <span className={`text-lg font-bold tabular-nums ${getScoreClass(summaryStats.t3.avg, true)}`}>
+                                    {formatScore(summaryStats.t3.avg)}
+                                </span>
+                                <span className="text-xs text-gray-500 tabular-nums">
+                                    {summaryStats.t3.evaluated > 0
+                                        ? `${summaryStats.t3.passed}/${summaryStats.t3.evaluated} aprob.`
+                                        : 'Sin notas'}
+                                </span>
+                            </div>
+                        </div>
                     )}
-                    {module === 'proyecto' && (
-                        <button
-                            onClick={() => onNavigate('proyecto-evaluacion')}
-                            className="text-xs font-semibold text-purple-600 hover:text-purple-800 flex items-center gap-1"
-                        >
-                            <PencilIcon className="w-3.5 h-3.5" /> Poner / Modificar Notas de Proyecto
-                        </button>
-                    )}
+
+                    <div className="bg-white border border-gray-200 rounded-lg px-3.5 py-2.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                            Recuperación
+                        </p>
+                        <div className="flex items-baseline justify-between mt-1">
+                            <span className={`text-lg font-bold tabular-nums ${getScoreClass(summaryStats.rec.avg, true)}`}>
+                                {formatScore(summaryStats.rec.avg)}
+                            </span>
+                            <span className="text-xs text-gray-500 tabular-nums">
+                                {summaryStats.rec.evaluated > 0
+                                    ? `${summaryStats.rec.evaluated} eval.`
+                                    : 'Sin notas'}
+                            </span>
+                        </div>
+                    </div>
+
+                    <div className="bg-white border border-gray-200 rounded-lg px-3.5 py-2.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                            Media Final Grupo
+                        </p>
+                        <div className="flex items-baseline justify-between mt-1">
+                            <span className={`text-lg font-bold tabular-nums ${getScoreClass(summaryStats.final.avg, true)}`}>
+                                {formatScore(summaryStats.final.avg)}
+                            </span>
+                            <span className="text-xs text-gray-500 tabular-nums">
+                                {summaryStats.final.evaluated > 0
+                                    ? `${summaryStats.final.passed}/${summaryStats.final.evaluated} aprob.`
+                                    : 'Sin notas'}
+                            </span>
+                        </div>
+                    </div>
                 </div>
 
+                {/* Search & Group Filter Bar */}
+                <div className="px-6 py-3.5 border-b border-gray-200 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[240px]">
+                        <div className="relative flex-1 max-w-sm min-w-[200px]">
+                            <SearchIcon className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                                type="text"
+                                value={searchTerm}
+                                onChange={e => setSearchTerm(e.target.value)}
+                                placeholder="Buscar alumno o grupo..."
+                                className="w-full pl-9 pr-3 py-1.5 text-sm border border-gray-300 rounded-lg bg-white text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                            />
+                        </div>
+
+                        {availableGroups.length > 1 && (
+                            <select
+                                value={selectedGroup}
+                                onChange={e => setSelectedGroup(e.target.value)}
+                                className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            >
+                                <option value="all">Todos los grupos ({activeStudents.length})</option>
+                                {availableGroups.map(grp => (
+                                    <option key={grp} value={grp}>
+                                        {grp}
+                                    </option>
+                                ))}
+                            </select>
+                        )}
+                    </div>
+
+                    <span className="text-xs font-medium text-gray-500 tabular-nums">
+                        Mostrando {filteredRows.length} de {activeStudents.length} alumnos
+                    </span>
+                </div>
+
+                {/* Data Table */}
                 <div className="overflow-x-auto">
-                    <table className="w-full text-sm text-left">
-                        <thead className="text-xs text-gray-700 uppercase bg-gray-50 uppercase">
+                    <table className="w-full text-sm text-left border-collapse">
+                        <thead className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider bg-gray-50 border-b border-gray-200">
                             <tr>
-                                <th className="px-6 py-3">Alumno</th>
-                                {module === 'pc' ? (
+                                <th className="px-4 py-3 text-center w-10">#</th>
+                                <th className="px-4 py-3">Alumno</th>
+                                {module === 'pc' && viewMode === 'details' ? (
                                     <>
-                                        <th className="px-6 py-3">Examen 1 (T1)</th>
-                                        <th className="px-6 py-3">Examen 2 (T2)</th>
-                                        <th className="px-6 py-3">Servicios</th>
-                                        <th className="px-6 py-3">Práctico</th>
-                                        <th className="px-6 py-3 font-bold text-blue-900">Nota Final</th>
+                                        <th className="px-3 py-3 text-right">T1 Ex.1</th>
+                                        <th className="px-3 py-3 text-right">T1 Ex.2</th>
+                                        <th className="px-3 py-3 text-right">T1 Serv.</th>
+                                        <th className="px-3 py-3 text-right">T1 Prác.</th>
+                                        <th className="px-3 py-3 text-right border-l border-gray-200">T2 Ex.1</th>
+                                        <th className="px-3 py-3 text-right">T2 Ex.2</th>
+                                        <th className="px-3 py-3 text-right">T2 Serv.</th>
+                                        <th className="px-3 py-3 text-right">T2 Prác.</th>
+                                        <th className="px-4 py-3 text-right border-l border-gray-200 text-gray-900">
+                                            Nota Final
+                                        </th>
                                     </>
-                                ) : module === 'proyecto' ? (
+                                ) : module === 'proyecto' && viewMode === 'details' ? (
                                     <>
-                                        <th className="px-6 py-3">Restaurante / Grupo</th>
-                                        <th className="px-6 py-3 text-center">Nota Grupal</th>
-                                        <th className="px-6 py-3 text-center">Nota Indiv.</th>
-                                        <th className="px-6 py-3">¿Colaboró? / Motivo</th>
-                                        <th className="px-6 py-3 font-bold text-purple-900 text-center">Nota Final Proyecto</th>
-                                        <th className="px-6 py-3 text-center">Acción</th>
+                                        <th className="px-4 py-3">Restaurante / Grupo</th>
+                                        <th className="px-4 py-3 text-right">Nota Grupal</th>
+                                        <th className="px-4 py-3 text-right">Nota Indiv.</th>
+                                        <th className="px-4 py-3">Colaboración / Motivo</th>
+                                        <th className="px-4 py-3 text-right text-gray-900">Nota Final</th>
+                                        <th className="px-4 py-3 text-center">Acción</th>
                                     </>
                                 ) : (
                                     <>
-                                        <th className="px-6 py-3">T1</th>
-                                        <th className="px-6 py-3">T2</th>
-                                        <th className="px-6 py-3">T3</th>
-                                        <th className="px-6 py-3">Rec</th>
-                                        <th className="px-6 py-3 font-bold text-blue-900">Nota Final</th>
+                                        {module === 'proyecto' && (
+                                            <th className="px-4 py-3">Restaurante / Grupo</th>
+                                        )}
+                                        <th className="px-4 py-3 text-right">1º Trimestre</th>
+                                        <th className="px-4 py-3 text-right">2º Trimestre</th>
+                                        {showT3Column && <th className="px-4 py-3 text-right">3º Trimestre</th>}
+                                        <th className="px-4 py-3 text-right">Recuperación</th>
+                                        {module === 'pc' && <th className="px-4 py-3">Prácticas (FEM/FCT)</th>}
+                                        <th className="px-4 py-3 text-right text-gray-900 bg-gray-100/70">
+                                            Nota Final
+                                        </th>
+                                        {module === 'proyecto' && <th className="px-4 py-3 text-center">Acción</th>}
                                     </>
                                 )}
                             </tr>
                         </thead>
-                        <tbody>
-                            {context.students
-                                .filter(student => !context.isStudentConvalidated(student.id, module))
-                                .map(student => {
-                                return (
-                                    <tr key={student.id} className="bg-white border-b hover:bg-gray-50">
-                                        <td className="px-6 py-3 font-medium text-gray-900">
-                                            <div className="flex items-center gap-2.5">
-                                                <StudentAvatar student={student} size="sm" />
-                                                <span>{formatStudentFullName(student)}</span>
-                                            </div>
-                                        </td>
-                                        {module === 'pc' ? (
-                                            <>
-                                                {(() => {
-                                                    const examInstrument = (Object.values(context.pcInstrumentosEvaluacion) as InstrumentoEvaluacion[]).find(inst => inst.nombre === 'Examen');
-                                                    const getExamGrade = (activityName: string) => {
-                                                        const activity = examInstrument?.activities.find(act => act.name === activityName);
-                                                        if (!activity) return '-';
-                                                        const grades = context.instrumentGrades[student.id]?.[activity.id];
-                                                        const gradeObj = typeof grades === 'object' && grades !== null && 'normal' in grades ? grades : null;
-                                                        if (!gradeObj) return typeof grades === 'number' ? grades.toFixed(2) : '-';
-                                                        return Math.max(gradeObj.normal ?? 0, gradeObj.rec1 ?? 0, gradeObj.rec2 ?? 0).toFixed(2);
-                                                    };
-                                                    const studentGrades = context.calculatedStudentGrades[student.id];
-                                                    const servAvg = ((studentGrades?.serviceAverages.t1 ?? 0) + (studentGrades?.serviceAverages.t2 ?? 0) + (studentGrades?.serviceAverages.t3 ?? 0));
-                                                    const practAvg = ((studentGrades?.practicalExams.t1 ?? 0) + (studentGrades?.practicalExams.t2 ?? 0) + (studentGrades?.practicalExams.t3 ?? 0));
-                                                    const pcFinal = studentGrades?.finalGrade !== undefined && studentGrades?.finalGrade !== null ? studentGrades.finalGrade.toFixed(2) : '-';
 
-                                                    return (
-                                                        <>
-                                                            <td className="px-6 py-4 font-semibold text-gray-800">{getExamGrade('Examen 1')}</td>
-                                                            <td className="px-6 py-4 font-semibold text-gray-800">{getExamGrade('Examen 2')}</td>
-                                                            <td className="px-6 py-4">{servAvg.toFixed(2)}</td>
-                                                            <td className="px-6 py-4">{practAvg.toFixed(2)}</td>
-                                                            <td className="px-6 py-4 font-bold text-blue-700">{pcFinal}</td>
-                                                        </>
-                                                    );
-                                                })()}
-                                            </>
-                                        ) : module === 'proyecto' ? (
-                                            <>
-                                                {(() => {
-                                                    const ev = context.proyectoEvaluations?.studentEvaluations?.[student.id];
-                                                    const grp = context.proyectoGroups.find(g => g.studentIds.includes(student.id));
-                                                    const isCoord = grp?.coordinadorId === student.id;
-                                                    const effectiveGrupal = ev?.notaGrupal ?? (grp ? context.proyectoEvaluations?.groupGrades?.[grp.id] ?? null : null);
-                                                    const effectiveInd = ev?.notaIndividual ?? null;
-                                                    const finalP = ev?.finalGrade ?? (context.courseGrades[student.id]?.proyecto?.final ?? context.courseGrades[student.id]?.['Proyecto']?.final ?? null);
-                                                    const hasIssue = ev && (!ev.collaborated || Boolean(ev.motivoAjuste));
+                        <tbody className="divide-y divide-gray-100">
+                            {filteredRows.length === 0 ? (
+                                <tr>
+                                    <td colSpan={12} className="px-6 py-10 text-center text-sm text-gray-500">
+                                        {activeStudents.length === 0
+                                            ? 'No hay alumnos activos en este módulo (todos los alumnos figuran como convalidados o no hay matrícula).'
+                                            : 'No se encontraron alumnos que coincidan con el filtro aplicado.'}
+                                    </td>
+                                </tr>
+                            ) : (
+                                filteredRows.map((row, idx) => {
+                                    const { student } = row;
+                                    return (
+                                        <tr key={student.id} className="bg-white hover:bg-gray-50/80 transition-colors">
+                                            <td className="px-4 py-2.5 text-center text-xs text-gray-400 tabular-nums">
+                                                {idx + 1}
+                                            </td>
+                                            <td className="px-4 py-2.5">
+                                                <div className="flex items-center gap-2.5">
+                                                    <StudentAvatar student={student} size="sm" />
+                                                    <div className="min-w-0">
+                                                        <p className="font-medium text-gray-900 truncate">
+                                                            {formatStudentFullName(student)}
+                                                        </p>
+                                                        {student.grupo && (
+                                                            <p className="text-[11px] text-gray-500">{student.grupo}</p>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </td>
 
-                                                    return (
-                                                        <>
-                                                            <td className="px-6 py-4">
-                                                                {grp ? (
-                                                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold bg-purple-100 text-purple-800">
-                                                                        <span className={`w-2 h-2 rounded-full ${grp.color.split(' ')[0] || 'bg-purple-500'}`}></span>
-                                                                        <span>{grp.name}</span>
-                                                                        {isCoord && <span title="Coordinador/a del equipo">👑</span>}
-                                                                    </span>
-                                                                ) : (
-                                                                    <span className="text-gray-400 italic text-xs">Sin Grupo</span>
-                                                                )}
-                                                            </td>
-                                                            <td className="px-6 py-4 text-center font-bold text-purple-900">
-                                                                {effectiveGrupal !== null ? Number(effectiveGrupal).toFixed(2) : '-'}
-                                                            </td>
-                                                            <td className="px-6 py-4 text-center font-semibold text-blue-900">
-                                                                {effectiveInd !== null ? Number(effectiveInd).toFixed(2) : '-'}
-                                                            </td>
-                                                            <td className="px-6 py-4">
-                                                                {hasIssue ? (
-                                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-bold bg-amber-100 text-amber-900" title={ev?.motivoAjuste}>
-                                                                        <AlertTriangleIcon className="w-3.5 h-3.5 text-amber-700" />
-                                                                        {ev?.motivoAjuste ? ev.motivoAjuste : 'No colaboró'}
-                                                                    </span>
-                                                                ) : (
-                                                                    <span className="text-xs text-gray-500">Normal</span>
-                                                                )}
-                                                            </td>
-                                                            <td className="px-6 py-4 text-center font-bold text-purple-700">
-                                                                {finalP !== null ? (
-                                                                    <span className={`px-2.5 py-0.5 rounded text-xs font-bold ${Number(finalP) >= 5 ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
-                                                                        {Number(finalP).toFixed(2)}
-                                                                    </span>
-                                                                ) : '-'}
-                                                            </td>
-                                                            <td className="px-6 py-4 text-center">
-                                                                <button
-                                                                    onClick={() => onNavigate('proyecto-evaluacion')}
-                                                                    className="px-2.5 py-1 text-xs font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 rounded-md transition"
-                                                                >
-                                                                    Evaluar
-                                                                </button>
-                                                            </td>
-                                                        </>
-                                                    );
-                                                })()}
-                                            </>
-                                        ) : (
-                                            <>
-                                                {(() => {
-                                                    const grades = context.courseGrades[student.id]?.[module];
-                                                    const t1 = typeof grades?.t1 === 'number' ? grades.t1 : null;
-                                                    const t2 = typeof grades?.t2 === 'number' ? grades.t2 : null;
-                                                    const t3 = typeof grades?.t3 === 'number' ? grades.t3 : null;
-                                                    const rec = typeof grades?.rec === 'number' ? grades.rec : null;
-                                                    
-                                                    const validTrims = [t1, t2, t3].filter((g): g is number => g !== null);
-                                                    let finalGrade: string | number = '-';
-                                                    if (rec !== null) {
-                                                        finalGrade = rec.toFixed(2);
-                                                    } else if (validTrims.length > 0) {
-                                                        finalGrade = (validTrims.reduce((a, b) => a + b, 0) / validTrims.length).toFixed(2);
-                                                    }
-
-                                                    return (
-                                                        <>
-                                                            <td className="px-6 py-4">{grades?.t1 ?? '-'}</td>
-                                                            <td className="px-6 py-4">{grades?.t2 ?? '-'}</td>
-                                                            <td className="px-6 py-4">{grades?.t3 ?? '-'}</td>
-                                                            <td className="px-6 py-4">{grades?.rec ?? '-'}</td>
-                                                            <td className="px-6 py-4 font-bold text-blue-700">{finalGrade}</td>
-                                                        </>
-                                                    );
-                                                })()}
-                                            </>
-                                        )}
-                                    </tr>
-                                );
-                            })}
+                                            {module === 'pc' && viewMode === 'details' ? (
+                                                <>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t1Ex1)}`}>
+                                                        {formatScore(row.pcBreakdown?.t1Ex1)}
+                                                    </td>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t1Ex2)}`}>
+                                                        {formatScore(row.pcBreakdown?.t1Ex2)}
+                                                    </td>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t1Serv)}`}>
+                                                        {formatScore(row.pcBreakdown?.t1Serv)}
+                                                    </td>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t1Prac)}`}>
+                                                        {formatScore(row.pcBreakdown?.t1Prac)}
+                                                    </td>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums border-l border-gray-100 ${getScoreClass(row.pcBreakdown?.t2Ex1)}`}>
+                                                        {formatScore(row.pcBreakdown?.t2Ex1)}
+                                                    </td>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t2Ex2)}`}>
+                                                        {formatScore(row.pcBreakdown?.t2Ex2)}
+                                                    </td>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t2Serv)}`}>
+                                                        {formatScore(row.pcBreakdown?.t2Serv)}
+                                                    </td>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t2Prac)}`}>
+                                                        {formatScore(row.pcBreakdown?.t2Prac)}
+                                                    </td>
+                                                    <td className={`px-4 py-2.5 text-right tabular-nums border-l border-gray-100 bg-gray-50/50 ${getScoreClass(row.finalGrade, true)}`}>
+                                                        {formatScore(row.finalGrade)}
+                                                    </td>
+                                                </>
+                                            ) : module === 'proyecto' && viewMode === 'details' ? (
+                                                <>
+                                                    <td className="px-4 py-2.5">
+                                                        {row.groupName ? (
+                                                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-800">
+                                                                <span className={`w-2 h-2 rounded-full ${row.groupColorClass}`} />
+                                                                <span>{row.groupName}</span>
+                                                                {row.isCoord && <span title="Coordinador/a del equipo">👑</span>}
+                                                            </span>
+                                                        ) : (
+                                                            <span className="text-xs text-gray-400 italic">Sin Grupo</span>
+                                                        )}
+                                                    </td>
+                                                    <td className={`px-4 py-2.5 text-right tabular-nums ${getScoreClass(row.effectiveGrupal)}`}>
+                                                        {formatScore(row.effectiveGrupal)}
+                                                    </td>
+                                                    <td className={`px-4 py-2.5 text-right tabular-nums ${getScoreClass(row.effectiveInd)}`}>
+                                                        {formatScore(row.effectiveInd)}
+                                                    </td>
+                                                    <td className="px-4 py-2.5">
+                                                        {row.hasIssue ? (
+                                                            <span
+                                                                className="inline-flex items-center gap-1 text-xs font-medium text-amber-800"
+                                                                title={row.motivoAjuste}
+                                                            >
+                                                                <AlertTriangleIcon className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                                                <span>{row.motivoAjuste || 'No colaboró'}</span>
+                                                            </span>
+                                                        ) : (
+                                                            <span className="text-xs text-gray-500">Normal</span>
+                                                        )}
+                                                    </td>
+                                                    <td className={`px-4 py-2.5 text-right tabular-nums bg-gray-50/50 ${getScoreClass(row.finalGrade, true)}`}>
+                                                        {formatScore(row.finalGrade)}
+                                                    </td>
+                                                    <td className="px-4 py-2.5 text-center">
+                                                        <button
+                                                            onClick={() => onNavigate('proyecto-evaluacion')}
+                                                            className="px-2.5 py-1 text-xs font-semibold text-purple-700 hover:text-purple-900 border border-purple-200 bg-purple-50 hover:bg-purple-100 rounded-md transition"
+                                                        >
+                                                            Evaluar
+                                                        </button>
+                                                    </td>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    {module === 'proyecto' && (
+                                                        <td className="px-4 py-2.5">
+                                                            {row.groupName ? (
+                                                                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-800">
+                                                                    <span className={`w-2 h-2 rounded-full ${row.groupColorClass}`} />
+                                                                    <span>{row.groupName}</span>
+                                                                    {row.isCoord && <span title="Coordinador/a del equipo">👑</span>}
+                                                                </span>
+                                                            ) : (
+                                                                <span className="text-xs text-gray-400 italic">Sin Grupo</span>
+                                                            )}
+                                                        </td>
+                                                    )}
+                                                    <td className={`px-4 py-2.5 text-right tabular-nums ${getScoreClass(row.t1)}`}>
+                                                        {formatScore(row.t1)}
+                                                    </td>
+                                                    <td className={`px-4 py-2.5 text-right tabular-nums ${getScoreClass(row.t2)}`}>
+                                                        {formatScore(row.t2)}
+                                                    </td>
+                                                    {showT3Column && (
+                                                        <td className={`px-4 py-2.5 text-right tabular-nums ${getScoreClass(row.t3)}`}>
+                                                            {formatScore(row.t3)}
+                                                        </td>
+                                                    )}
+                                                    <td className={`px-4 py-2.5 text-right tabular-nums ${getScoreClass(row.rec)}`}>
+                                                        {formatScore(row.rec)}
+                                                    </td>
+                                                    {module === 'pc' && (
+                                                        <td className="px-4 py-2.5 text-xs text-gray-600">
+                                                            {row.femDisplay}
+                                                        </td>
+                                                    )}
+                                                    <td className={`px-4 py-2.5 text-right tabular-nums bg-gray-50/70 ${getScoreClass(row.finalGrade, true)}`}>
+                                                        {formatScore(row.finalGrade)}
+                                                    </td>
+                                                    {module === 'proyecto' && (
+                                                        <td className="px-4 py-2.5 text-center">
+                                                            <button
+                                                                onClick={() => onNavigate('proyecto-evaluacion')}
+                                                                className="px-2.5 py-1 text-xs font-semibold text-purple-700 hover:text-purple-900 border border-purple-200 bg-purple-50 hover:bg-purple-100 rounded-md transition"
+                                                            >
+                                                                Evaluar
+                                                            </button>
+                                                        </td>
+                                                    )}
+                                                </>
+                                            )}
+                                        </tr>
+                                    );
+                                })
+                            )}
                         </tbody>
+
+                        {/* Group Averages Footer */}
+                        {filteredRows.length > 0 && viewMode === 'trimesters' && (
+                            <tfoot className="bg-gray-50 border-t border-gray-200 text-xs font-semibold text-gray-700">
+                                <tr>
+                                    <td className="px-4 py-3" />
+                                    <td className="px-4 py-3 uppercase tracking-wider text-gray-500">
+                                        Media del listado ({filteredRows.length} alumnos)
+                                    </td>
+                                    {module === 'proyecto' && <td className="px-4 py-3" />}
+                                    <td className={`px-4 py-3 text-right tabular-nums ${getScoreClass(summaryStats.t1.avg, true)}`}>
+                                        {formatScore(summaryStats.t1.avg)}
+                                    </td>
+                                    <td className={`px-4 py-3 text-right tabular-nums ${getScoreClass(summaryStats.t2.avg, true)}`}>
+                                        {formatScore(summaryStats.t2.avg)}
+                                    </td>
+                                    {showT3Column && (
+                                        <td className={`px-4 py-3 text-right tabular-nums ${getScoreClass(summaryStats.t3.avg, true)}`}>
+                                            {formatScore(summaryStats.t3.avg)}
+                                        </td>
+                                    )}
+                                    <td className={`px-4 py-3 text-right tabular-nums ${getScoreClass(summaryStats.rec.avg, true)}`}>
+                                        {formatScore(summaryStats.rec.avg)}
+                                    </td>
+                                    {module === 'pc' && <td className="px-4 py-3" />}
+                                    <td className={`px-4 py-3 text-right tabular-nums bg-gray-100/70 ${getScoreClass(summaryStats.final.avg, true)}`}>
+                                        {formatScore(summaryStats.final.avg)}
+                                    </td>
+                                    {module === 'proyecto' && <td className="px-4 py-3" />}
+                                </tr>
+                            </tfoot>
+                        )}
                     </table>
                 </div>
-            </div>
+            </section>
 
             {/* Quick Action Modal for Theoretical Exam Grades */}
             <ModalNotasExamenesTeoricos

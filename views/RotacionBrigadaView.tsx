@@ -29,8 +29,13 @@ export const RotacionBrigadaView: React.FC = () => {
         serviceRoles, 
         teacherData, 
         instituteData,
-        addToast 
+        addToast,
+        isStudentConvalidated
     } = useAppContext();
+
+    const activeStudents = useMemo(() => {
+        return (students || []).filter(s => !isStudentConvalidated(s.id, 'pc'));
+    }, [students, isStudentConvalidated]);
 
     const [selectedTrimester, setSelectedTrimester] = useState<'all' | 't1' | 't2' | 't3'>('all');
     const [selectedGroupId, setSelectedGroupId] = useState<string>('all');
@@ -54,13 +59,13 @@ export const RotacionBrigadaView: React.FC = () => {
     const eligibleStudentsForReparto = useMemo(() => {
         if (!serviceForReparto) return [];
         if (repartoTargetMode === 'all_students') {
-            return students;
+            return activeStudents;
         }
 
         if (serviceForReparto.type === 'agrupacion') {
             const studentIds = (serviceForReparto.agrupaciones || []).flatMap(a => a.studentIds || []);
-            const found = (students || []).filter(s => studentIds.includes(s.id));
-            return found.length > 0 ? found : (students || []);
+            const found = activeStudents.filter(s => studentIds.includes(s.id));
+            return found.length > 0 ? found : activeStudents;
         } else {
             const assignedGroupIds = [
                 ...(serviceForReparto.assignedGroups?.comedor || []),
@@ -68,15 +73,15 @@ export const RotacionBrigadaView: React.FC = () => {
             ];
             const assignedGroups = (practiceGroups || []).filter(g => assignedGroupIds.includes(g.id));
             const studentIds = assignedGroups.flatMap(g => g.studentIds || []);
-            const found = (students || []).filter(s => studentIds.includes(s.id));
-            return found.length > 0 ? found : (students || []);
+            const found = activeStudents.filter(s => studentIds.includes(s.id));
+            return found.length > 0 ? found : activeStudents;
         }
-    }, [serviceForReparto, repartoTargetMode, students, practiceGroups]);
+    }, [serviceForReparto, repartoTargetMode, activeStudents, practiceGroups]);
 
     // Historical counts for candidates across other services (excluding current one)
     const candidatesHistoricalStats = useMemo(() => {
         const statsMap: Record<string, { leaderCount: number; roleCounts: Record<string, number> }> = {};
-        (students || []).forEach(st => {
+        activeStudents.forEach(st => {
             const rCounts: Record<string, number> = {};
             (serviceRoles || []).forEach(r => { rCounts[r.id] = 0; });
             statsMap[st.id] = { leaderCount: 0, roleCounts: rCounts };
@@ -97,7 +102,7 @@ export const RotacionBrigadaView: React.FC = () => {
             });
         });
         return statsMap;
-    }, [students, serviceRoles, services, selectedServiceIdForReparto]);
+    }, [activeStudents, serviceRoles, services, selectedServiceIdForReparto]);
 
     // Role assignment counts in provisional state
     const provisionalRoleCounts = useMemo(() => {
@@ -276,8 +281,8 @@ export const RotacionBrigadaView: React.FC = () => {
     const rotationMatrix = useMemo<Record<string, RotationRow>>(() => {
         const matrix: Record<string, RotationRow> = {};
 
-        // Initialize for all students
-        (students || []).forEach(st => {
+        // Initialize for all active students
+        activeStudents.forEach(st => {
             const grp = (practiceGroups || []).find(g => (g.studentIds || []).includes(st.id)) || null;
             const initCounts: Record<string, number> = {};
             serviceRoles.forEach(r => { initCounts[r.id] = 0; });
@@ -318,7 +323,7 @@ export const RotacionBrigadaView: React.FC = () => {
         });
 
         return matrix;
-    }, [students, practiceGroups, relevantServices, serviceRoles]);
+    }, [activeStudents, practiceGroups, relevantServices, serviceRoles]);
 
     // Leader roles
     const leaderRoles = useMemo(() => {
@@ -340,7 +345,7 @@ export const RotacionBrigadaView: React.FC = () => {
 
     // KPI Summary
     const stats = useMemo(() => {
-        const totalStudents = students.length;
+        const totalStudents = activeStudents.length;
         if (totalStudents === 0) return { totalServices: 0, leaderPercent: 0, pendingLeaders: 0 };
 
         let leadersCount = 0;
@@ -357,7 +362,7 @@ export const RotacionBrigadaView: React.FC = () => {
             pendingLeaders,
             leadersCount,
         };
-    }, [students, rotationMatrix, relevantServices]);
+    }, [activeStudents, rotationMatrix, relevantServices]);
 
     // Students pending leadership
     const studentsPendingLeadership = useMemo(() => {
@@ -508,7 +513,7 @@ export const RotacionBrigadaView: React.FC = () => {
                 </div>
                 <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-xs">
                     <span className="text-xs text-gray-500 block font-medium">Alumnos que han Liderado</span>
-                    <span className="text-2xl font-bold text-emerald-700">{stats.leadersCount} / {students.length}</span>
+                    <span className="text-2xl font-bold text-emerald-700">{stats.leadersCount} / {activeStudents.length}</span>
                 </div>
                 <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-xs">
                     <span className="text-xs text-gray-500 block font-medium">Cobertura de Liderazgo</span>
@@ -837,7 +842,7 @@ export const RotacionBrigadaView: React.FC = () => {
                                                 }`}
                                             >
                                                 <UsersIcon className="w-3.5 h-3.5" />
-                                                Toda la Brigada ({students.length})
+                                                Toda la Brigada ({activeStudents.length})
                                             </button>
                                         </div>
                                     </div>

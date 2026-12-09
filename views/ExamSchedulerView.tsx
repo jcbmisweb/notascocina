@@ -8,8 +8,12 @@ import { StudentAvatar, formatStudentFullName } from '../components/StudentAvata
 const PAGE_MARGIN = 15;
 
 const ExamSchedulerView: React.FC = () => {
-    const { students, teacherData, instituteData } = useAppContext();
+    const { students, teacherData, instituteData, isStudentConvalidated } = useAppContext();
     
+    const activeStudents = useMemo(() => {
+        return students.filter(s => !isStudentConvalidated(s.id, 'pc'));
+    }, [students, isStudentConvalidated]);
+
     const [examDate, setExamDate] = useState(new Date().toISOString().split('T')[0]);
     const [startTime, setStartTime] = useState('08:30');
     const [examDuration, setExamDuration] = useState(120); // minutes
@@ -20,20 +24,20 @@ const ExamSchedulerView: React.FC = () => {
     const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
 
     const filteredStudents = useMemo(() => {
-        return students
+        return activeStudents
             .filter(s => 
                 !selectedStudentIds.includes(s.id) &&
                 (`${s.nombre} ${s.apellido1} ${s.apellido2}`.toLowerCase().includes(searchTerm.toLowerCase()) ||
                  s.grupo.toLowerCase().includes(searchTerm.toLowerCase()))
             )
             .sort((a, b) => a.apellido1.localeCompare(b.apellido1));
-    }, [students, searchTerm, selectedStudentIds]);
+    }, [activeStudents, searchTerm, selectedStudentIds]);
 
     const scheduledStudents = useMemo(() => {
         return selectedStudentIds
-            .map(id => students.find(s => s.id === id))
+            .map(id => activeStudents.find(s => s.id === id))
             .filter((s): s is Student => !!s);
-    }, [selectedStudentIds, students]);
+    }, [selectedStudentIds, activeStudents]);
 
     const calculateTimes = (index: number) => {
         const [startHour, startMinute] = startTime.split(':').map(Number);

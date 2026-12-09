@@ -180,7 +180,7 @@ const NotasServicioView: React.FC<NotasServicioViewProps> = ({ onNavigateToServi
     const handleExportServices = (format: 'pdf' | 'xlsx') => {
         const title = 'Resumen de Servicios';
         const head = [['Alumno', ...sortedServices.map(s => s.name), 'Media T1', 'Media T2', 'Media T3']];
-        const body = students.map(student => {
+        const body = activeStudents.map(student => {
             const scores = serviceDataCalc.getScores(student);
             const averages = calculatedStudentGrades[student.id]?.serviceAverages || { t1: null, t2: null, t3: null };
             const row: any[] = [`${student.apellido1} ${student.apellido2}, ${student.nombre}`];
@@ -492,7 +492,7 @@ const NotasServicioView: React.FC<NotasServicioViewProps> = ({ onNavigateToServi
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {students.map(student => {
+                                                {activeStudents.map(student => {
                                                     const evalInfo = activeWorkshop.evaluations[student.id] || { attendance: true, scores: new Array(PRE_SERVICE_BEHAVIOR_ITEMS.length).fill(null), observations: '' };
                                                     const isPresent = evalInfo.attendance ?? true;
                                                     return (

@@ -1396,7 +1396,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const studentCG = courseGrades?.[studentId] || {};
         if (moduleKey === 'pc') {
             return Boolean(
-                femConfigs?.[studentId]?.isConvalidated || 
+                (femConfigs?.[studentId]?.isConvalidated && !femConfigs?.[studentId]?.convalidatedPart) || 
                 studentCG['pc']?.isConvalidated || 
                 studentCG['PC']?.isConvalidated || 
                 studentCG['Productos Culinarios']?.isConvalidated ||
