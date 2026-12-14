@@ -1,62 +1,27 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { TeacherData, InstituteData, Student, InstrumentGrades, InstrumentoEvaluacion, PracticalExamEvaluation, Service, ServiceEvaluation, PracticeGroup } from '../types';
+import { PDF_THEMES, PdfThemeKey, drawThemedHeaderAndFooter, resolvePdfThemeFromTitle } from './pdfTheme';
 
-const PAGE_MARGIN = 15;
-
-const addImageToPdf = (doc: jsPDF, imageData: string | null, x: number, y: number, w: number, h: number) => {
-    if (imageData && imageData.startsWith('data:image')) {
-        try {
-            const imageType = imageData.substring(imageData.indexOf('/') + 1, imageData.indexOf(';'));
-            doc.addImage(imageData, imageType.toUpperCase(), x, y, w, h);
-        } catch (e) {
-            console.error("Error adding image:", e);
-        }
-    }
-};
+const PAGE_MARGIN = 12;
 
 const drawHeaderAndFooter = (
     doc: jsPDF,
     teacherData: TeacherData,
     instituteData: InstituteData,
-    title: string
+    title: string,
+    themeKey: PdfThemeKey = 'institucional',
+    subtitle?: string
 ) => {
-    const pageWidth = doc.internal.pageSize.getWidth();
-    const pageHeight = doc.internal.pageSize.getHeight();
-    const date = new Date().toLocaleDateString('es-ES');
-
-    // --- HEADER ---
-    // Left: Institute Logo + Name
-    addImageToPdf(doc, instituteData.logo, PAGE_MARGIN, 10, 15, 15);
-    doc.setFontSize(10).setFont('helvetica', 'normal').setTextColor(80);
-    doc.text(instituteData.name || '', PAGE_MARGIN + 18, 18);
-
-    // Right: Teacher Logo + Name
-    const teacherLogoX = pageWidth - PAGE_MARGIN - 15;
-    addImageToPdf(doc, teacherData.logo, teacherLogoX, 10, 15, 15);
-    doc.setFontSize(10).setFont('helvetica', 'normal').setTextColor(80);
-    doc.text(teacherData.name || '', teacherLogoX - 2, 18, { align: 'right' });
-
-    // Center: Title
-    doc.setFontSize(16).setFont('helvetica', 'bold').setTextColor(40);
-    doc.text(title, pageWidth / 2, 30, { align: 'center' });
-
-    // Header Line
-    doc.setDrawColor(200).setLineWidth(0.2);
-    doc.line(PAGE_MARGIN, 38, pageWidth - PAGE_MARGIN, 38);
-
-    // --- FOOTER ---
-    doc.setDrawColor(200).setLineWidth(0.2);
-    doc.line(PAGE_MARGIN, pageHeight - 15, pageWidth - PAGE_MARGIN, pageHeight - 15);
-    
-    doc.setFontSize(8).setFont('helvetica', 'normal').setTextColor(100);
-    // Left: Institute - Teacher
-    doc.text(`${instituteData.name} - ${teacherData.name}`, PAGE_MARGIN, pageHeight - 10);
-    // Center: Page X
-    const pageNumber = (doc as any).internal.getNumberOfPages();
-    doc.text(`Página ${pageNumber}`, pageWidth / 2, pageHeight - 10, { align: 'center' });
-    // Right: Date
-    doc.text(date, pageWidth - PAGE_MARGIN, pageHeight - 10, { align: 'right' });
+    drawThemedHeaderAndFooter({
+        doc,
+        teacherData,
+        instituteData,
+        title,
+        subtitle,
+        themeKey,
+        marginX: PAGE_MARGIN,
+    });
 };
 
 export const generateAcademicReportPDF = (
@@ -67,10 +32,13 @@ export const generateAcademicReportPDF = (
     title: string = "Gestión Académica - Principal"
 ) => {
     const doc = new jsPDF('l', 'mm', 'a4'); // Landscape as per the table requirements
+    const theme = PDF_THEMES.institucional;
     
-    const didDrawPage = (data: any) => {
-        drawHeaderAndFooter(doc, teacherData, instituteData, title);
+    const didDrawPage = () => {
+        drawHeaderAndFooter(doc, teacherData, instituteData, title, 'institucional', 'Resumen oficial de calificaciones del curso');
     };
+
+    const fmt = (val: any) => (typeof val === 'number' && !isNaN(val) ? val.toFixed(2) : '-');
 
     // Body data construction
     const body = students.map(student => {
@@ -80,49 +48,90 @@ export const generateAcademicReportPDF = (
         return [
             `${student.apellido1} ${student.apellido2}, ${student.nombre}`,
             // 1º Trimestre
-            studentGrades.t1_ex1?.toFixed(2) || '-',
-            studentGrades.t1_ex2?.toFixed(2) || '-',
-            studentGrades.t1_serv?.toFixed(2) || '-',
-            studentGrades.t1_prac?.toFixed(2) || '-',
-            averages.t1?.toFixed(2) || '-',
+            fmt(studentGrades.t1_ex1),
+            fmt(studentGrades.t1_ex2),
+            fmt(studentGrades.t1_serv),
+            fmt(studentGrades.t1_prac),
+            fmt(averages.t1),
+            studentGrades.t1_status || '-',
             // 2º Trimestre
-            studentGrades.t2_ex1?.toFixed(2) || '-',
-            studentGrades.t2_ex2?.toFixed(2) || '-',
-            studentGrades.t2_serv?.toFixed(2) || '-',
-            studentGrades.t2_prac?.toFixed(2) || '-',
-            averages.t2?.toFixed(2) || '-',
-            // Recuperación
-            studentGrades.rec_ex?.toFixed(2) || '-',
-            studentGrades.rec_prac?.toFixed(2) || '-',
-            averages.final?.toFixed(2) || '-'
+            fmt(studentGrades.t2_ex1),
+            fmt(studentGrades.t2_ex2),
+            fmt(studentGrades.t2_serv),
+            fmt(studentGrades.t2_prac),
+            fmt(averages.t2),
+            studentGrades.t2_status || '-',
+            // Recuperación & Final
+            fmt(studentGrades.rec_ex),
+            fmt(studentGrades.rec_prac),
+            fmt(averages.rec),
+            fmt(averages.final ?? averages.rec),
+            studentGrades.final_status || '-'
         ];
     });
 
     autoTable(doc, {
-        startY: 42,
-        margin: { top: 42, left: PAGE_MARGIN, right: PAGE_MARGIN },
+        startY: 39,
+        margin: { top: 39, left: PAGE_MARGIN, right: PAGE_MARGIN, bottom: 18 },
         head: [
             [
                 { content: 'Alumno', rowSpan: 2, styles: { valign: 'middle', halign: 'left' } },
-                { content: '1º Trimestre', colSpan: 5, styles: { halign: 'center' } },
-                { content: '2º Trimestre', colSpan: 5, styles: { halign: 'center' } },
-                { content: 'Recuperación', colSpan: 3, styles: { halign: 'center' } }
+                { content: '1º Trimestre', colSpan: 6, styles: { halign: 'center' } },
+                { content: '2º Trimestre', colSpan: 6, styles: { halign: 'center' } },
+                { content: 'Recup. y Final', colSpan: 5, styles: { halign: 'center' } }
             ],
             [
-                'Examen 1 (12.5%)', 'Examen 2 (12.5%)', 'Servicios (15%)', 'Ex. Práctico (10%)', 'MEDIA',
-                'Examen 1 (12.5%)', 'Examen 2 (12.5%)', 'Servicios (15%)', 'Ex. Práctico (10%)', 'MEDIA',
-                'Examen REC (50%)', 'Ex. Práctico REC (50%)', 'MEDIA'
+                'Ex1', 'Ex2', 'Serv', 'Prác', 'MEDIA', 'Estado T1',
+                'Ex1', 'Ex2', 'Serv', 'Prác', 'MEDIA', 'Estado T2',
+                'Ex REC', 'Prác REC', 'REC', 'FINAL', 'Estado Final'
             ]
         ],
         body: body,
         theme: 'grid',
-        headStyles: { fillColor: [240, 244, 248], textColor: 50, fontStyle: 'bold', fontSize: 8 },
-        styles: { fontSize: 8, cellPadding: 2 },
+        headStyles: { fillColor: theme.headFill, textColor: theme.headText, fontStyle: 'bold', fontSize: 6.5 },
+        styles: { fontSize: 6.5, cellPadding: 1.5 },
         columnStyles: {
-            0: { cellWidth: 50 },
-            5: { fontStyle: 'bold', fillColor: [245, 245, 245] },
-            10: { fontStyle: 'bold', fillColor: [245, 245, 245] },
-            13: { fontStyle: 'bold', fillColor: [235, 235, 235] }
+            0: { cellWidth: 38 },
+            5: { fontStyle: 'bold' },
+            6: { fontSize: 6 },
+            11: { fontStyle: 'bold' },
+            12: { fontSize: 6 },
+            16: { fontStyle: 'bold' },
+            17: { fontSize: 6 }
+        },
+        didParseCell: (data) => {
+            if (data.section === 'body') {
+                const student = students[data.row.index];
+                const studentGrade = student ? gradings.studentGrades?.[student.id] : undefined;
+                const finalPassed = studentGrade?.final_passed;
+
+                if (finalPassed === true) {
+                    data.cell.styles.fillColor = [232, 248, 238];
+                } else if (finalPassed === false) {
+                    data.cell.styles.fillColor = [254, 236, 236];
+                }
+
+                const col = data.column.index;
+                const txt = String(data.cell.raw ?? '');
+                if ((col === 6 || col === 12 || col === 17) && txt.startsWith('Suspenso')) {
+                    data.cell.styles.textColor = [185, 28, 28];
+                    data.cell.styles.fontStyle = 'bold';
+                    data.cell.styles.fillColor = [254, 226, 226];
+                } else if ((col === 6 || col === 12 || col === 17) && txt.startsWith('Aprobado')) {
+                    data.cell.styles.textColor = [21, 128, 61];
+                    data.cell.styles.fontStyle = 'bold';
+                }
+                if (col === 5 || col === 11 || col === 16) {
+                    const num = parseFloat(txt);
+                    const rowStatus = col === 5 ? String(data.row.raw?.[6] ?? '') : col === 11 ? String(data.row.raw?.[12] ?? '') : String(data.row.raw?.[17] ?? '');
+                    if ((!isNaN(num) && num < 5) || rowStatus.startsWith('Suspenso')) {
+                        data.cell.styles.textColor = [185, 28, 28];
+                        data.cell.styles.fillColor = [254, 226, 226];
+                    } else if (!isNaN(num) && num >= 5) {
+                        data.cell.styles.textColor = [21, 128, 61];
+                    }
+                }
+            }
         },
         didDrawPage: didDrawPage
     });
@@ -138,23 +147,25 @@ export const generateExamSchedulePDF = (
 ) => {
     const doc = new jsPDF('l', 'mm', 'a4');
     const title = `Horario de Examen Práctico - ${examDate}`;
+    const theme = PDF_THEMES.pc;
     
     const pageWidth = doc.internal.pageSize.getWidth();
     const colWidth = (pageWidth - 2 * PAGE_MARGIN - 10) / 2;
     const mid = Math.ceil(scheduledStudents.length / 2);
     
     const tableConfig = (body: any[][], startX: number) => ({
-        startY: 42,
-        margin: { top: 42, left: startX },
+        startY: 39,
+        margin: { top: 39, left: startX, bottom: 18 },
         tableWidth: colWidth,
         head: [['Orden', 'Hora Inicio', 'Hora Final', 'Nombre Alumno']],
         body: body,
         theme: 'grid' as const,
-        headStyles: { fillColor: [240, 244, 248] as [number, number, number], textColor: 50, fontStyle: 'bold' as const, fontSize: 10 },
+        headStyles: { fillColor: theme.headFill, textColor: theme.headText, fontStyle: 'bold' as const, fontSize: 10 },
         styles: { fontSize: 9, cellPadding: 2, halign: 'center' as const },
+        alternateRowStyles: { fillColor: theme.altRowFill },
         columnStyles: { 3: { halign: 'left' as const, cellWidth: 'wrap' as const } },
         didDrawPage: () => {
-            drawHeaderAndFooter(doc, teacherData, instituteData, title);
+            drawHeaderAndFooter(doc, teacherData, instituteData, title, 'pc', 'Procesos y Productos Culinarios');
         }
     });
 
@@ -188,21 +199,23 @@ export const generateEntryExitPDF = (
 ) => {
     const doc = new jsPDF('p', 'mm', 'a4');
     const title = `Hoja de Registro: ${type}`;
+    const theme = PDF_THEMES.institucional;
     
-    doc.setFontSize(12).setFont('helvetica', 'bold').text(`Fecha: ${date}`, PAGE_MARGIN, 45);
-    doc.setFontSize(12).setFont('helvetica', 'bold').text(`Motivo:`, PAGE_MARGIN, 52);
-    doc.setFontSize(12).setFont('helvetica', 'normal').text(reason, PAGE_MARGIN + 18, 52, { maxWidth: 160 });
+    doc.setFontSize(11).setFont('helvetica', 'bold').setTextColor(40).text(`Fecha: ${date}`, PAGE_MARGIN, 44);
+    doc.setFontSize(11).setFont('helvetica', 'bold').text(`Motivo:`, PAGE_MARGIN, 51);
+    doc.setFontSize(11).setFont('helvetica', 'normal').text(reason, PAGE_MARGIN + 18, 51, { maxWidth: 165 });
 
     autoTable(doc, {
-        startY: 65,
-        margin: { top: 42, left: PAGE_MARGIN, right: PAGE_MARGIN },
+        startY: 63,
+        margin: { top: 39, left: PAGE_MARGIN, right: PAGE_MARGIN, bottom: 18 },
         head: [['Nº', 'Nombre del Alumno', 'Firma']],
         body: studentNames.map((name, i) => [i + 1, name, '']),
         theme: 'grid',
-        headStyles: { fillColor: [240, 244, 248], textColor: 50, fontStyle: 'bold' },
+        headStyles: { fillColor: theme.headFill, textColor: theme.headText, fontStyle: 'bold' },
+        alternateRowStyles: { fillColor: theme.altRowFill },
         styles: { cellPadding: 5, minCellHeight: 15 },
         didDrawPage: () => {
-            drawHeaderAndFooter(doc, teacherData, instituteData, title);
+            drawHeaderAndFooter(doc, teacherData, instituteData, title, 'institucional', 'Registro de asistencia / incidencia');
         }
     });
 
@@ -222,17 +235,18 @@ export const generateStudentFilePDF = (
 ) => {
     const doc = new jsPDF('p', 'mm', 'a4');
     const title = `Ficha de Alumno: ${student.nombre} ${student.apellido1}`;
+    const theme = PDF_THEMES.institucional;
     
     const fullName = `${student.apellido1} ${student.apellido2}, ${student.nombre}`;
     
     const drawPageHeader = () => {
-        drawHeaderAndFooter(doc, teacherData, instituteData, title);
+        drawHeaderAndFooter(doc, teacherData, instituteData, title, 'institucional', 'Ficha individual del alumno');
     };
 
     drawPageHeader();
 
     // --- STUDENT INFO ---
-    doc.setFontSize(12).setFont('helvetica', 'bold').text('Datos del Alumno', PAGE_MARGIN, 45);
+    doc.setFontSize(12).setFont('helvetica', 'bold').setTextColor(40).text('Datos del Alumno', PAGE_MARGIN, 45);
     doc.setFontSize(10).setFont('helvetica', 'normal').setTextColor(50);
     doc.text(`Nombre: ${fullName}`, PAGE_MARGIN, 52);
     doc.text(`NRE: ${student.nre || 'N/A'}`, PAGE_MARGIN, 57);
@@ -250,17 +264,18 @@ export const generateStudentFilePDF = (
 
     autoTable(doc, {
         startY: 80,
-        margin: { left: PAGE_MARGIN, right: PAGE_MARGIN },
+        margin: { left: PAGE_MARGIN, right: PAGE_MARGIN, bottom: 18 },
         head: [['Periodo', 'Media Servicios', 'Media Práctico', 'Media Final']],
         body: summaryBody,
         theme: 'grid',
-        headStyles: { fillColor: [70, 70, 70] },
+        headStyles: { fillColor: theme.headFill, textColor: theme.headText, fontStyle: 'bold' },
+        alternateRowStyles: { fillColor: theme.altRowFill },
     });
 
-    let currentY = (doc as any).lastAutoTable.finalY + 15;
+    let currentY = (doc as any).lastAutoTable.finalY + 12;
 
     // --- DETAILED EXAMS (TEÓRICO) ---
-    doc.setFontSize(12).setFont('helvetica', 'bold').text('Detalle de Exámenes (Teórico PC)', PAGE_MARGIN, currentY);
+    doc.setFontSize(12).setFont('helvetica', 'bold').setTextColor(30).text('Detalle de Exámenes (Teórico PC)', PAGE_MARGIN, currentY);
     
     const examInstrument = Object.values(pcInstrumentosEvaluacion).find(inst => 
         inst.nombre?.toLowerCase() === 'examen' || inst.id?.toLowerCase() === 'examen'
@@ -287,19 +302,20 @@ export const generateStudentFilePDF = (
 
         autoTable(doc, {
             startY: currentY + 3,
-            margin: { top: 42, left: PAGE_MARGIN, right: PAGE_MARGIN },
+            margin: { top: 39, left: PAGE_MARGIN, right: PAGE_MARGIN, bottom: 18 },
             head: [['Trim', 'Actividad', 'Normal', 'Rec 1', 'Rec 2', 'Final']],
             body: examRows,
             theme: 'grid',
-            headStyles: { fillColor: [100, 100, 100] },
+            headStyles: { fillColor: PDF_THEMES.pc.headFill, textColor: PDF_THEMES.pc.headText, fontStyle: 'bold' },
+            alternateRowStyles: { fillColor: PDF_THEMES.pc.altRowFill },
             didDrawPage: drawPageHeader
         });
-        currentY = (doc as any).lastAutoTable.finalY + 15;
+        currentY = (doc as any).lastAutoTable.finalY + 12;
     }
 
     // --- DETAILED SERVICES ---
-    if (currentY > 250) { doc.addPage(); currentY = 45; }
-    doc.setFontSize(12).setFont('helvetica', 'bold').text('Detalle de Servicios (PC)', PAGE_MARGIN, currentY);
+    if (currentY > 245) { doc.addPage(); currentY = 44; }
+    doc.setFontSize(12).setFont('helvetica', 'bold').setTextColor(30).text('Detalle de Servicios (PC)', PAGE_MARGIN, currentY);
 
     if (servicesData && servicesData.length > 0) {
         const servicesRows = servicesData.map(s => [
@@ -313,19 +329,20 @@ export const generateStudentFilePDF = (
 
         autoTable(doc, {
             startY: currentY + 3,
-            margin: { top: 42, left: PAGE_MARGIN, right: PAGE_MARGIN },
+            margin: { top: 39, left: PAGE_MARGIN, right: PAGE_MARGIN, bottom: 18 },
             head: [['Trim', 'Servicio', 'Fecha', 'Nota Ind.', 'Nota Grp.', 'Nota Final']],
             body: servicesRows,
             theme: 'grid',
-            headStyles: { fillColor: [44, 62, 80] },
+            headStyles: { fillColor: PDF_THEMES.pc.headFill, textColor: PDF_THEMES.pc.headText, fontStyle: 'bold' },
+            alternateRowStyles: { fillColor: PDF_THEMES.pc.altRowFill },
             didDrawPage: drawPageHeader
         });
-        currentY = (doc as any).lastAutoTable.finalY + 15;
+        currentY = (doc as any).lastAutoTable.finalY + 12;
     }
 
     // --- PRACTICAL EXAMS detalle ---
-    if (currentY > 250) { doc.addPage(); currentY = 45; }
-    doc.setFontSize(12).setFont('helvetica', 'bold').text('Exámenes Prácticos', PAGE_MARGIN, currentY);
+    if (currentY > 245) { doc.addPage(); currentY = 44; }
+    doc.setFontSize(12).setFont('helvetica', 'bold').setTextColor(30).text('Exámenes Prácticos', PAGE_MARGIN, currentY);
     
     const studentEvals = practicalExamEvaluations.filter(e => e.studentId === student.id);
     if (studentEvals.length > 0) {
@@ -336,11 +353,12 @@ export const generateStudentFilePDF = (
 
         autoTable(doc, {
             startY: currentY + 3,
-            margin: { top: 42, left: PAGE_MARGIN, right: PAGE_MARGIN },
+            margin: { top: 39, left: PAGE_MARGIN, right: PAGE_MARGIN, bottom: 18 },
             head: [['Periodo', 'Calificación']],
             body: practicalRows,
             theme: 'grid',
-            headStyles: { fillColor: [142, 68, 173] },
+            headStyles: { fillColor: PDF_THEMES.pc.headFill, textColor: PDF_THEMES.pc.headText, fontStyle: 'bold' },
+            alternateRowStyles: { fillColor: PDF_THEMES.pc.altRowFill },
             didDrawPage: drawPageHeader
         });
     } else {
@@ -355,20 +373,24 @@ export const generateGenericTablePDF = (
     headers: any[][],
     body: any[][],
     teacherData: TeacherData,
-    instituteData: InstituteData
+    instituteData: InstituteData,
+    explicitThemeKey?: PdfThemeKey
 ) => {
     const doc = new jsPDF('l', 'mm', 'a4');
+    const resolvedTheme = explicitThemeKey || resolvePdfThemeFromTitle(title, 'institucional');
+    const theme = PDF_THEMES[resolvedTheme];
     
     autoTable(doc, {
-        startY: 42,
-        margin: { top: 42, left: PAGE_MARGIN, right: PAGE_MARGIN },
+        startY: 39,
+        margin: { top: 39, left: PAGE_MARGIN, right: PAGE_MARGIN, bottom: 18 },
         head: headers,
         body: body,
         theme: 'grid',
-        headStyles: { fillColor: [240, 244, 248], textColor: 50, fontStyle: 'bold', fontSize: 8 },
+        headStyles: { fillColor: theme.headFill, textColor: theme.headText, fontStyle: 'bold', fontSize: 8 },
+        alternateRowStyles: { fillColor: theme.altRowFill },
         styles: { fontSize: 8, cellPadding: 2 },
-        didDrawPage: (data) => {
-            drawHeaderAndFooter(doc, teacherData, instituteData, title);
+        didDrawPage: () => {
+            drawHeaderAndFooter(doc, teacherData, instituteData, title, resolvedTheme);
         }
     });
 
@@ -383,14 +405,15 @@ export const generateGroupsPDF = (
 ) => {
     const doc = new jsPDF('p', 'mm', 'a4');
     const title = 'Definición de Grupos de Práctica';
+    const theme = PDF_THEMES.pc;
     
     const drawPageHeader = () => {
-        drawHeaderAndFooter(doc, teacherData, instituteData, title);
+        drawHeaderAndFooter(doc, teacherData, instituteData, title, 'pc', 'Procesos y Productos Culinarios');
     };
 
     drawPageHeader();
 
-    let currentY = 45;
+    let currentY = 42;
     const studentMap = new Map(students.map(s => [s.id, s]));
 
     if (!practiceGroups || practiceGroups.length === 0) {
@@ -405,11 +428,11 @@ export const generateGroupsPDF = (
 
             if (currentY > 240) {
                 doc.addPage();
-                currentY = 45;
+                currentY = 42;
                 drawPageHeader();
             }
 
-            doc.setFontSize(12).setFont('helvetica', 'bold').setTextColor(40);
+            doc.setFontSize(12).setFont('helvetica', 'bold').setTextColor(...theme.titleColor);
             doc.text(`${group.name} (${members.length} miembros)`, PAGE_MARGIN, currentY);
             currentY += 4;
 
@@ -421,16 +444,17 @@ export const generateGroupsPDF = (
 
             autoTable(doc, {
                 startY: currentY,
-                margin: { top: 42, left: PAGE_MARGIN, right: PAGE_MARGIN },
+                margin: { top: 39, left: PAGE_MARGIN, right: PAGE_MARGIN, bottom: 18 },
                 head: [['Nº', 'Apellidos y Nombre', 'Grupo']],
                 body: body.length > 0 ? body : [[{ content: 'Sin alumnos asignados en este grupo', colSpan: 3, styles: { halign: 'center', fontStyle: 'italic', textColor: 120 } }]],
                 theme: 'grid',
-                headStyles: { fillColor: [66, 133, 244], textColor: 255, fontStyle: 'bold', fontSize: 9 },
+                headStyles: { fillColor: theme.headFill, textColor: theme.headText, fontStyle: 'bold', fontSize: 9 },
+                alternateRowStyles: { fillColor: theme.altRowFill },
                 styles: { fontSize: 9, cellPadding: 2 },
                 didDrawPage: drawPageHeader
             });
 
-            currentY = (doc as any).lastAutoTable.finalY + 12;
+            currentY = (doc as any).lastAutoTable.finalY + 10;
         });
 
         const assignedIds = new Set((practiceGroups || []).flatMap(g => g.studentIds || []));
@@ -439,7 +463,7 @@ export const generateGroupsPDF = (
         if (unassignedStudents.length > 0) {
             if (currentY > 240) {
                 doc.addPage();
-                currentY = 45;
+                currentY = 42;
                 drawPageHeader();
             }
 
@@ -457,11 +481,11 @@ export const generateGroupsPDF = (
 
             autoTable(doc, {
                 startY: currentY,
-                margin: { top: 42, left: PAGE_MARGIN, right: PAGE_MARGIN },
+                margin: { top: 39, left: PAGE_MARGIN, right: PAGE_MARGIN, bottom: 18 },
                 head: [['Nº', 'Apellidos y Nombre', 'Grupo']],
                 body: unassignedBody,
                 theme: 'grid',
-                headStyles: { fillColor: [234, 67, 53], textColor: 255, fontStyle: 'bold', fontSize: 9 },
+                headStyles: { fillColor: [220, 38, 38], textColor: 255, fontStyle: 'bold', fontSize: 9 },
                 styles: { fontSize: 9, cellPadding: 2 },
                 didDrawPage: drawPageHeader
             });
@@ -481,12 +505,11 @@ export const generateServicesReportPDF = (
 ) => {
     const doc = new jsPDF('l', 'mm', 'a4');
     const title = 'Calificaciones y Control de Servicios';
+    const theme = PDF_THEMES.pc;
     
     const drawPageHeader = () => {
-        drawHeaderAndFooter(doc, teacherData, instituteData, title);
+        drawHeaderAndFooter(doc, teacherData, instituteData, title, 'pc', 'Procesos y Productos Culinarios');
     };
-
-    drawPageHeader();
 
     const sortedServices = [...services].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
     const sortedStudents = [...students].sort((a, b) => a.apellido1.localeCompare(b.apellido1));
@@ -565,12 +588,13 @@ export const generateServicesReportPDF = (
     });
 
     autoTable(doc, {
-        startY: 42,
-        margin: { top: 42, left: PAGE_MARGIN, right: PAGE_MARGIN },
+        startY: 39,
+        margin: { top: 39, left: PAGE_MARGIN, right: PAGE_MARGIN, bottom: 18 },
         head: [headers],
         body: body,
         theme: 'grid',
-        headStyles: { fillColor: [66, 133, 244], textColor: 255, fontStyle: 'bold', fontSize: 8 },
+        headStyles: { fillColor: theme.headFill, textColor: theme.headText, fontStyle: 'bold', fontSize: 8 },
+        alternateRowStyles: { fillColor: theme.altRowFill },
         styles: { fontSize: 7, cellPadding: 2, halign: 'center' },
         columnStyles: {
             0: { halign: 'left', cellWidth: 50 }

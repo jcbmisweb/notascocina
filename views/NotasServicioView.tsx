@@ -195,7 +195,7 @@ const NotasServicioView: React.FC<NotasServicioViewProps> = ({ onNavigateToServi
         });
 
         if (format === 'pdf') {
-            downloadPdfWithTables(title, [head], [body], teacherData, instituteData);
+            downloadPdfWithTables(title, [head], [body], teacherData, instituteData, 'pc');
         } else {
             const wb = XLSX.utils.book_new();
             const ws = XLSX.utils.aoa_to_sheet([head[0], ...body]);

@@ -2,19 +2,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Service, ServiceEvaluation, Student, PracticeGroup, ServiceRole, TeacherData, InstituteData } from '../types';
 import { SERVICE_GRADE_WEIGHTS } from '../data/constants';
-
-const addImageToPdf = (doc: jsPDF, imageData: string, x: number, y: number, width: number, height: number) => {
-    try {
-        if (imageData && imageData.startsWith('data:image')) {
-            const imageType = imageData.split(';')[0].split('/')[1].toUpperCase();
-            if (['JPEG', 'PNG', 'JPG'].includes(imageType)) {
-                doc.addImage(imageData, imageType, x, y, width, height);
-            }
-        }
-    } catch (e) {
-        console.error("Error adding image to PDF:", e);
-    }
-};
+import { PDF_THEMES, addSafeImageToPdf } from '../services/pdfTheme';
 
 const drawDocumentHeaderAndFooter = (
     doc: jsPDF,
@@ -23,76 +11,87 @@ const drawDocumentHeaderAndFooter = (
     teacherData: TeacherData,
     instituteData: InstituteData
 ) => {
-    const pageMargin = 14;
+    const theme = PDF_THEMES.pc;
+    const marginX = 12;
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
-    const logoSize = 13;
     const totalPages = (doc as any).internal.getNumberOfPages();
+    const dateStr = new Date().toLocaleDateString('es-ES');
 
-    // 1. Draw main header strictly on Page 1
+    // 1. Draw main themed header banner on Page 1
     doc.setPage(1);
+    const cardY = 8;
+    const cardH = 26;
+    const cardW = pageWidth - marginX * 2;
 
-    // Logos on Page 1
-    if (instituteData.logo) {
-        addImageToPdf(doc, instituteData.logo, pageMargin, pageMargin - 3, logoSize, logoSize);
+    doc.setFillColor(...theme.bannerFill);
+    doc.setDrawColor(...theme.bannerBorder);
+    doc.setLineWidth(0.35);
+    doc.roundedRect(marginX, cardY, cardW, cardH, 2.5, 2.5, 'FD');
+
+    doc.setFillColor(...theme.accentStrip);
+    doc.rect(marginX, cardY, cardW, 2.4, 'F');
+
+    const logoSize = 17;
+    const logoY = cardY + 5.5;
+    if (instituteData?.logo) {
+        addSafeImageToPdf(doc, instituteData.logo, marginX + 4, logoY, logoSize, logoSize);
     }
-    if (teacherData.logo) {
-        addImageToPdf(doc, teacherData.logo, pageWidth - pageMargin - logoSize, pageMargin - 3, logoSize, logoSize);
+    if (teacherData?.logo) {
+        addSafeImageToPdf(doc, teacherData.logo, pageWidth - marginX - 4 - logoSize, logoY, logoSize, logoSize);
     }
 
-    // Top texts (Center name and Teacher/Department)
-    doc.setFontSize(8.5);
-    doc.setTextColor(100, 116, 139);
-    doc.setFont('helvetica', 'normal');
-    doc.text(instituteData.name || 'Instituto de Formación Profesional', pageMargin + logoSize + 4, pageMargin + 2);
-    doc.text(teacherData.name || 'Departamento de Hostelería y Cocina', pageWidth - pageMargin - logoSize - 4, pageMargin + 2, { align: 'right' });
+    const instName = (instituteData?.name || 'Instituto de Formación Profesional').trim();
+    const teacherName = (teacherData?.name || 'Departamento de Hostelería y Cocina').trim();
 
-    // Main Title
-    doc.setFontSize(14);
     doc.setFont('helvetica', 'bold');
-    doc.setTextColor(30, 41, 59);
-    doc.text(mainTitle, pageWidth / 2, pageMargin + 13, { align: 'center' });
+    doc.setFontSize(9.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(instName.toUpperCase(), pageWidth / 2, cardY + 8.2, { align: 'center' });
 
-    // Subtitle
-    if (subtitle) {
-        doc.setFontSize(9);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(71, 85, 105);
-        doc.text(subtitle, pageWidth / 2, pageMargin + 19, { align: 'center' });
-    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(...theme.titleColor);
+    doc.text(mainTitle, pageWidth / 2, cardY + 15.2, { align: 'center', maxWidth: cardW - 52 });
 
-    // Divider line on Page 1
-    doc.setDrawColor(203, 213, 225);
-    doc.setLineWidth(0.5);
-    doc.line(pageMargin, pageMargin + 23, pageWidth - pageMargin, pageMargin + 23);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+        [teacherName ? `Docente: ${teacherName}` : null, subtitle].filter(Boolean).join('  ·  '),
+        pageWidth / 2,
+        cardY + 21.8,
+        { align: 'center' }
+    );
 
-    // 2. Compact running header on pages 2..totalPages (if multi-page)
+    // 2. Compact themed running header on pages 2..totalPages
     for (let i = 2; i <= totalPages; i++) {
         doc.setPage(i);
         doc.setFontSize(7.5);
         doc.setFont('helvetica', 'bold');
-        doc.setTextColor(100, 116, 139);
-        doc.text(mainTitle, pageMargin, 11);
+        doc.setTextColor(...theme.titleColor);
+        doc.text(mainTitle, marginX, 11);
         if (subtitle) {
             doc.setFont('helvetica', 'normal');
-            doc.text(subtitle, pageWidth - pageMargin, 11, { align: 'right' });
+            doc.setTextColor(100, 116, 139);
+            doc.text(subtitle, pageWidth - marginX, 11, { align: 'right' });
         }
-        doc.setDrawColor(226, 232, 240);
-        doc.setLineWidth(0.3);
-        doc.line(pageMargin, 13.5, pageWidth - pageMargin, 13.5);
+        doc.setDrawColor(...theme.bannerBorder);
+        doc.setLineWidth(0.35);
+        doc.line(marginX, 13.5, pageWidth - marginX, 13.5);
     }
 
-    // 3. Footer on all pages
+    // 3. Themed Footer on all pages
     for (let i = 1; i <= totalPages; i++) {
         doc.setPage(i);
-        doc.setDrawColor(226, 232, 240);
-        doc.setLineWidth(0.4);
-        doc.line(pageMargin, pageHeight - 11, pageWidth - pageMargin, pageHeight - 11);
+        doc.setDrawColor(...theme.bannerBorder);
+        doc.setLineWidth(0.35);
+        doc.line(marginX, pageHeight - 13, pageWidth - marginX, pageHeight - 13);
         doc.setFontSize(7.5);
-        doc.setTextColor(148, 163, 184);
-        doc.text(`${instituteData.name || 'Instituto'} | Servicio Gastronómico`, pageMargin, pageHeight - 6.5);
-        doc.text(`Página ${i} de ${totalPages}`, pageWidth / 2, pageHeight - 6.5, { align: 'center' });
-        doc.text(`Generado: ${new Date().toLocaleDateString('es-ES')}`, pageWidth - pageMargin, pageHeight - 6.5, { align: 'right' });
+        doc.setTextColor(100, 116, 139);
+        doc.text(`${instName} · ${teacherName}`, marginX, pageHeight - 8.5);
+        doc.text(`Página ${i} de ${totalPages}`, pageWidth / 2, pageHeight - 8.5, { align: 'center' });
+        doc.text(dateStr, pageWidth - marginX, pageHeight - 8.5, { align: 'right' });
     }
 };
 
@@ -140,9 +139,10 @@ export const downloadServicePlanningPdf = (params: {
             head: [['Puesto de Mando / Liderazgo', 'Alumno Responsable']],
             body: leaderAssignments,
             startY: currentY,
-            margin: { top: 18, bottom: 15, left: pageMargin, right: pageMargin },
-            headStyles: { fillColor: [44, 62, 80], textColor: 255, fontStyle: 'bold', fontSize: 9 },
+            margin: { top: 18, bottom: 16, left: pageMargin, right: pageMargin },
+            headStyles: { fillColor: PDF_THEMES.pc.headFill, textColor: PDF_THEMES.pc.headText, fontStyle: 'bold', fontSize: 9 },
             styles: { fontSize: 8.5, cellPadding: 2.2 },
+            alternateRowStyles: { fillColor: PDF_THEMES.pc.altRowFill },
             columnStyles: { 0: { cellWidth: 55, fontStyle: 'bold' } },
             theme: 'grid'
         });
@@ -452,8 +452,8 @@ export const downloadServiceEvaluationPdf = (params: {
         head: [['Alumno', 'Partida / Grupo', 'Puesto', 'Asistencia', 'Nota Indiv. (60%)', 'Nota Grupo (40%)', 'Nota Final', 'Observaciones']],
         body: evaluationRows,
         startY: currentY,
-        margin: { top: 18, bottom: 15, left: pageMargin, right: pageMargin },
-        headStyles: { fillColor: [41, 128, 185], textColor: 255, fontStyle: 'bold', fontSize: 8.5 },
+        margin: { top: 18, bottom: 16, left: pageMargin, right: pageMargin },
+        headStyles: { fillColor: PDF_THEMES.pc.headFill, textColor: PDF_THEMES.pc.headText, fontStyle: 'bold', fontSize: 8.5 },
         styles: { fontSize: 8, cellPadding: 2 },
         columnStyles: {
             0: { cellWidth: 50, fontStyle: 'bold' },
@@ -462,7 +462,28 @@ export const downloadServiceEvaluationPdf = (params: {
             4: { halign: 'center' },
             5: { halign: 'center' }
         },
-        alternateRowStyles: { fillColor: [248, 250, 252] },
+        didParseCell: (data) => {
+            if (data.section === 'body') {
+                const rawScore = String(data.row.raw?.[6] ?? '');
+                if (rawScore === 'AUSENTE') {
+                    data.cell.styles.fillColor = [254, 236, 236];
+                    if (data.column.index === 3 || data.column.index === 6) {
+                        data.cell.styles.textColor = [185, 28, 28];
+                    }
+                } else {
+                    const num = parseFloat(rawScore);
+                    if (!isNaN(num)) {
+                        if (num >= 5) {
+                            data.cell.styles.fillColor = [232, 248, 238];
+                            if (data.column.index === 6) data.cell.styles.textColor = [21, 128, 61];
+                        } else {
+                            data.cell.styles.fillColor = [254, 236, 236];
+                            if (data.column.index === 6) data.cell.styles.textColor = [185, 28, 28];
+                        }
+                    }
+                }
+            }
+        },
         theme: 'grid'
     });
 

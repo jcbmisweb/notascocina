@@ -2,19 +2,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { PracticalExamEvaluation, Student, TeacherData, InstituteData } from '../types';
 import { FINAL_EXAM_SECTIONS, FINAL_EXAM_CHECKLIST } from '../data/examFinalRubric';
-
-const addImageToPdf = (doc: jsPDF, imageData: string, x: number, y: number, width: number, height: number) => {
-    try {
-        if (imageData && imageData.startsWith('data:image')) {
-            const imageType = imageData.split(';')[0].split('/')[1].toUpperCase();
-            if (['JPEG', 'PNG', 'JPG'].includes(imageType)) {
-                doc.addImage(imageData, imageType, x, y, width, height);
-            }
-        }
-    } catch (e) {
-        console.error("Error adding image to PDF:", e);
-    }
-};
+import { PDF_THEMES, drawThemedHeaderAndFooter } from '../services/pdfTheme';
 
 export const downloadFinalPracticalExamPdf = (params: {
     student: Student;
@@ -31,32 +19,22 @@ export const downloadFinalPracticalExamPdf = (params: {
         format: 'a4'
     });
 
-    const pageMargin = 14;
+    const theme = PDF_THEMES.pc;
+    const marginX = 12;
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
-    const logoSize = 12;
 
-    // Header logos
-    if (instituteData.logo) {
-        addImageToPdf(doc, instituteData.logo, pageMargin, pageMargin - 3, logoSize, logoSize);
-    }
-    if (teacherData.logo) {
-        addImageToPdf(doc, teacherData.logo, pageWidth - pageMargin - logoSize, pageMargin - 3, logoSize, logoSize);
-    }
-
-    doc.setFontSize(8.5);
-    doc.setTextColor(100);
-    doc.text(instituteData.name || 'Instituto de Formación Profesional', pageMargin + logoSize + 4, pageMargin + 2);
-    doc.text(teacherData.name || 'Departamento de Cocina y Restauración', pageWidth - pageMargin - logoSize - 4, pageMargin + 2, { align: 'right' });
-
-    doc.setFontSize(15);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(30, 41, 59);
-    doc.text(`EVALUACIÓN DE EXAMEN PRÁCTICO: ${periodLabel.toUpperCase()}`, pageWidth / 2, pageMargin + 13, { align: 'center' });
-
-    doc.setDrawColor(203, 213, 225);
-    doc.setLineWidth(0.5);
-    doc.line(pageMargin, pageMargin + 18, pageWidth - pageMargin, pageMargin + 18);
+    const drawHeader = () => {
+        drawThemedHeaderAndFooter({
+            doc,
+            teacherData,
+            instituteData,
+            title: `EXAMEN PRÁCTICO: ${periodLabel.toUpperCase()}`,
+            subtitle: `${student.apellido1} ${student.apellido2}, ${student.nombre}`,
+            themeKey: 'pc',
+            marginX,
+        });
+    };
 
     // Meta box
     const headerData = evaluation.headerData || {};
@@ -65,30 +43,30 @@ export const downloadFinalPracticalExamPdf = (params: {
     const duration = headerData.duracionMin || 90;
     const endTime = headerData.horaFinal || '09:45';
 
-    doc.setFillColor(248, 250, 252);
-    doc.roundedRect(pageMargin, pageMargin + 21, pageWidth - (pageMargin * 2), 16, 2, 2, 'FD');
+    doc.setFillColor(...theme.bannerFill);
+    doc.setDrawColor(...theme.bannerBorder);
+    doc.roundedRect(marginX, 38, pageWidth - (marginX * 2), 15, 2, 2, 'FD');
 
     doc.setFontSize(9);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
-    doc.text(`Alumno: ${student.apellido1} ${student.apellido2}, ${student.nombre}`, pageMargin + 4, pageMargin + 27);
+    doc.text(`Alumno: ${student.apellido1} ${student.apellido2}, ${student.nombre}`, marginX + 4, 44);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(71, 85, 105);
-    doc.text(`Fecha: ${examDate}`, pageMargin + 4, pageMargin + 33);
-    doc.text(`Hora inicio: ${startTime}`, pageMargin + 50, pageMargin + 33);
-    doc.text(`Duración: ${duration} min`, pageMargin + 95, pageMargin + 33);
-    doc.text(`Hora fin: ${endTime}`, pageMargin + 135, pageMargin + 33);
+    doc.text(`Fecha: ${examDate}`, marginX + 4, 49.5);
+    doc.text(`Hora inicio: ${startTime}`, marginX + 48, 49.5);
+    doc.text(`Duración: ${duration} min`, marginX + 94, 49.5);
+    doc.text(`Hora fin: ${endTime}`, marginX + 136, 49.5);
 
-    let currentY = pageMargin + 40;
+    let currentY = 56;
 
     // Build Rubric Table
     const tableBody: any[] = [];
     let totalScoreObtained = 0;
 
     FINAL_EXAM_SECTIONS.forEach(section => {
-        // Section Header Row
         tableBody.push([
-            { content: section.title, colSpan: 5, styles: { fillColor: [241, 245, 249], fontStyle: 'bold', textColor: [30, 41, 59] } }
+            { content: section.title, colSpan: 5, styles: { fillColor: theme.bannerFill, fontStyle: 'bold', textColor: theme.titleColor } }
         ]);
 
         section.criteria.forEach(crit => {
@@ -109,13 +87,14 @@ export const downloadFinalPracticalExamPdf = (params: {
     });
 
     const finalScore10 = (totalScoreObtained / 10).toFixed(2);
+    const isPassed = parseFloat(finalScore10) >= 5;
 
     autoTable(doc, {
         head: [['SECCIÓN / CRITERIO DE EVALUACIÓN', 'TIPO', 'MÁX.', 'NOTA', 'OBSERVACIONES TÉCNICAS']],
         body: tableBody,
         startY: currentY,
-        margin: { left: pageMargin, right: pageMargin },
-        headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold', fontSize: 8 },
+        margin: { top: 39, left: marginX, right: marginX, bottom: 18 },
+        headStyles: { fillColor: theme.headFill, textColor: theme.headText, fontStyle: 'bold', fontSize: 8 },
         styles: { fontSize: 7.5, cellPadding: 2 },
         columnStyles: {
             0: { cellWidth: 80 },
@@ -124,7 +103,8 @@ export const downloadFinalPracticalExamPdf = (params: {
             3: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
             4: { cellWidth: 'auto' }
         },
-        theme: 'grid'
+        theme: 'grid',
+        didDrawPage: drawHeader,
     });
 
     currentY = (doc as any).lastAutoTable.finalY + 5;
@@ -132,21 +112,20 @@ export const downloadFinalPracticalExamPdf = (params: {
     // Check if new page needed for totals and checklist
     if (currentY > pageHeight - 55) {
         doc.addPage();
-        currentY = 20;
+        currentY = 42;
     }
 
     // Scores Summary Box
-    doc.setFillColor(239, 246, 255);
-    doc.setDrawColor(191, 219, 254);
-    doc.roundedRect(pageMargin, currentY, pageWidth - (pageMargin * 2), 16, 2, 2, 'FD');
+    doc.setFillColor(...(isPassed ? [232, 248, 238] as [number, number, number] : [254, 236, 236] as [number, number, number]));
+    doc.setDrawColor(...(isPassed ? [134, 239, 172] as [number, number, number] : [252, 165, 165] as [number, number, number]));
+    doc.roundedRect(marginX, currentY, pageWidth - (marginX * 2), 16, 2, 2, 'FD');
 
     doc.setFontSize(10);
     doc.setFont('helvetica', 'bold');
-    doc.setTextColor(30, 58, 138);
-    doc.text(`PUNTUACIÓN TOTAL OBTENIDA: ${totalScoreObtained.toFixed(1)} / 100`, pageMargin + 6, currentY + 7);
+    doc.setTextColor(...(isPassed ? [21, 128, 61] as [number, number, number] : [185, 28, 28] as [number, number, number]));
+    doc.text(`PUNTUACIÓN TOTAL OBTENIDA: ${totalScoreObtained.toFixed(1)} / 100`, marginX + 6, currentY + 7);
     doc.setFontSize(12);
-    doc.setTextColor(29, 78, 216);
-    doc.text(`CALIFICACIÓN FINAL (ESCALA 0-10): ${finalScore10}`, pageMargin + 6, currentY + 13);
+    doc.text(`CALIFICACIÓN FINAL (ESCALA 0-10): ${finalScore10} (${isPassed ? 'APROBADO' : 'SUSPENSO'})`, marginX + 6, currentY + 13);
 
     currentY += 21;
 
@@ -168,8 +147,8 @@ export const downloadFinalPracticalExamPdf = (params: {
         head: [['REQUISITOS OBLIGATORIOS (CHECKLIST)', 'CRITERIO ESPECÍFICO', 'CUMPLE', 'NO CUMPLE']],
         body: checklistBody,
         startY: currentY,
-        margin: { left: pageMargin, right: pageMargin },
-        headStyles: { fillColor: [71, 85, 105], textColor: 255, fontStyle: 'bold', fontSize: 8 },
+        margin: { top: 39, left: marginX, right: marginX, bottom: 18 },
+        headStyles: { fillColor: theme.headFill, textColor: theme.headText, fontStyle: 'bold', fontSize: 8 },
         styles: { fontSize: 7.5, cellPadding: 2 },
         columnStyles: {
             0: { cellWidth: 65, fontStyle: 'bold' },
@@ -177,18 +156,9 @@ export const downloadFinalPracticalExamPdf = (params: {
             2: { cellWidth: 25, halign: 'center', fontStyle: 'bold' },
             3: { cellWidth: 25, halign: 'center', fontStyle: 'bold' }
         },
-        theme: 'grid'
+        theme: 'grid',
+        didDrawPage: drawHeader,
     });
-
-    // Footer on all pages
-    const totalPages = (doc as any).internal.getNumberOfPages();
-    for (let i = 1; i <= totalPages; i++) {
-        doc.setPage(i);
-        doc.setFontSize(7.5);
-        doc.setTextColor(148, 163, 184);
-        doc.text(`Página ${i} de ${totalPages} | Ficha oficial de examen práctico`, pageMargin, pageHeight - 8);
-        doc.text(`Generado: ${new Date().toLocaleDateString('es-ES')}`, pageWidth - pageMargin, pageHeight - 8, { align: 'right' });
-    }
 
     const safeName = `${student.apellido1}_${student.nombre}_${periodLabel}`.replace(/[^a-zA-Z0-9_-]/g, '_');
     doc.save(`ExamenPractico_${safeName}.pdf`);

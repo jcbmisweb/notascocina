@@ -408,6 +408,7 @@ export interface InstrumentoEvaluacion {
   nombre: string;
   descripcion: string;
   pesoTotal?: number;
+  requiereMinimo?: boolean;
   activities: EvaluationActivity[];
 }
 
@@ -475,4 +476,20 @@ export interface WorkshopPractice {
         };
     };
 }
+
+export type RoundingMode = 'none' | 'standard' | 'standard_pass_only' | 'ceil' | 'floor';
+
+export interface ModuleGradingRule {
+    roundingMode: RoundingMode;
+    roundInstruments: boolean;
+    requireMinGradeToPass: boolean;
+    minGradeToPass: number;
+}
+
+export type GradingRulesByModule = {
+    pc: ModuleGradingRule;
+    optativa: ModuleGradingRule;
+    proyecto: ModuleGradingRule;
+};
+
 

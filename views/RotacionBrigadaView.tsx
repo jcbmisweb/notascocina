@@ -10,6 +10,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { StudentAvatar, formatStudentFullName } from '../components/StudentAvatar';
+import { PDF_THEMES, drawThemedHeaderAndFooter } from '../services/pdfTheme';
 
 interface RotationRow {
     student: Student;
@@ -374,34 +375,8 @@ export const RotacionBrigadaView: React.FC = () => {
     // Export PDF
     const handleExportPDF = () => {
         const doc = new jsPDF({ orientation: 'landscape' });
-        const pageWidth = doc.internal.pageSize.getWidth();
-
-        const addImageToPdf = (d: jsPDF, img: string | null | undefined, x: number, y: number, w: number, h: number) => {
-            if (img && img.startsWith('data:image')) {
-                try {
-                    const imgType = img.substring(img.indexOf('/') + 1, img.indexOf(';'));
-                    d.addImage(img, imgType.toUpperCase(), x, y, w, h);
-                } catch(e) {}
-            }
-        };
-
-        if (instituteData.logo) {
-            addImageToPdf(doc, instituteData.logo, 14, 8, 15, 15);
-        }
-        if (teacherData.logo) {
-            addImageToPdf(doc, teacherData.logo, pageWidth - 14 - 15, 8, 15, 15);
-        }
-        
-        doc.setFontSize(15);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(30, 41, 59);
-        doc.text('MATRIZ DE ROTACIÓN DE BRIGADA Y PUESTOS', 34, 14);
-        
-        doc.setFontSize(9);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(100);
-        doc.text(`${instituteData.name} - ${teacherData.name}`, 34, 19);
-        doc.text(`Filtro: Trimestre ${selectedTrimester.toUpperCase()} | Total Servicios: ${relevantServices.length} | Fecha: ${new Date().toLocaleDateString('es-ES')}`, 34, 24);
+        const theme = PDF_THEMES.pc;
+        const marginX = 12;
 
         const headers = ['#', 'Alumno', 'Grupo', ...serviceRoles.map(r => r.name), 'Total Servicios', '¿Lideró?'];
         const tableBody = filteredRows.map((row, idx) => [
@@ -416,10 +391,23 @@ export const RotacionBrigadaView: React.FC = () => {
         autoTable(doc, {
             head: [headers],
             body: tableBody,
-            startY: 36,
+            startY: 39,
+            margin: { top: 39, left: marginX, right: marginX, bottom: 18 },
+            theme: 'grid',
             styles: { fontSize: 8, cellPadding: 2 },
-            headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
-            alternateRowStyles: { fillColor: [248, 250, 252] },
+            headStyles: { fillColor: theme.headFill, textColor: theme.headText, fontStyle: 'bold' },
+            alternateRowStyles: { fillColor: theme.altRowFill },
+            didDrawPage: () => {
+                drawThemedHeaderAndFooter({
+                    doc,
+                    teacherData,
+                    instituteData,
+                    title: 'MATRIZ DE ROTACIÓN DE BRIGADA Y PUESTOS',
+                    subtitle: `Trimestre ${selectedTrimester.toUpperCase()} | ${relevantServices.length} Servicios`,
+                    themeKey: 'pc',
+                    marginX,
+                });
+            },
         });
 
         doc.save(`Matriz_Rotacion_Brigada_${new Date().toISOString().slice(0, 10)}.pdf`);

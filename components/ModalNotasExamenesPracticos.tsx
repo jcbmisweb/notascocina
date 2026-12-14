@@ -1,8 +1,10 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAppContext } from '../context/AppContext';
 import { XIcon, SaveIcon, ClipboardCheckIcon, PencilIcon } from './icons';
-import { ExamPeriod, PracticalExamEvaluation } from '../types';
+import { ExamPeriod, PracticalExamEvaluation, InstrumentoEvaluacion } from '../types';
 import { StudentAvatar, formatStudentFullName } from './StudentAvatar';
+import { hasPracticalRubricScores, isValidPracticalExamEvaluation } from '../services/gradeCalculator';
+import { PRACTICAL_EXAM_RUBRIC } from '../data/constants';
 
 interface ModalNotasExamenesPracticosProps {
     isOpen: boolean;
@@ -12,27 +14,37 @@ interface ModalNotasExamenesPracticosProps {
 
 const PRACTICAL_PERIODS: { key: ExamPeriod; label: string; isFinalFormat: boolean }[] = [
     { key: 't1', label: '1º Trimestre', isFinalFormat: false },
-    { key: 't2', label: 'Examen Final', isFinalFormat: true },
+    { key: 't2', label: '2º Trimestre (Ex. Final)', isFinalFormat: true },
     { key: 'rec', label: 'Recuperación', isFinalFormat: true },
-    { key: 't3', label: 'Examen de Junio', isFinalFormat: true },
+    { key: 't3', label: '3º Trimestre (Junio)', isFinalFormat: true },
 ];
 
-export const hasPracticalRubricScores = (ev?: PracticalExamEvaluation | null): boolean => {
+export { hasPracticalRubricScores };
+
+const hasClassicT1RubricScores = (ev?: PracticalExamEvaluation | null): boolean => {
     if (!ev?.scores) return false;
-    return Object.values(ev.scores).some(sectionScores =>
-        Object.values(sectionScores || {}).some(crit => crit && typeof crit.score === 'number')
+    return PRACTICAL_EXAM_RUBRIC.some(ra =>
+        ra.criteria.some(c => {
+            const s = ev.scores?.[ra.id]?.[c.id];
+            return s && typeof s.score === 'number' && !isNaN(s.score);
+        })
     );
 };
 
 export const ModalNotasExamenesPracticos: React.FC<ModalNotasExamenesPracticosProps> = ({
     isOpen,
     onClose,
-    initialPeriod = 't2',
+    initialPeriod = 't1',
 }) => {
     const {
         students,
         practicalExamEvaluations,
         setPracticalExamEvaluations,
+        instrumentGrades,
+        setInstrumentGrades,
+        pcInstrumentosEvaluacion,
+        academicGrades,
+        setAcademicGrades,
         addToast,
         isStudentConvalidated,
     } = useAppContext();
@@ -51,7 +63,7 @@ export const ModalNotasExamenesPracticos: React.FC<ModalNotasExamenesPracticosPr
     // Reset state cleanly when modal opens
     useEffect(() => {
         if (!isOpen) return;
-        setSelectedPeriod(initialPeriod || 't2');
+        setSelectedPeriod(initialPeriod || 't1');
         setSearchTerm('');
         setPasteMode(false);
         setPasteText('');
@@ -64,7 +76,7 @@ export const ModalNotasExamenesPracticos: React.FC<ModalNotasExamenesPracticosPr
                 const existing = practicalExamEvaluations.find(
                     e => e.studentId === st.id && e.examPeriod === p.key
                 );
-                periodMap[st.id] = typeof existing?.finalScore === 'number' ? existing.finalScore : null;
+                periodMap[st.id] = isValidPracticalExamEvaluation(existing) ? (existing!.finalScore ?? null) : null;
             });
             initialDrafts[p.key] = periodMap;
         });
@@ -103,6 +115,56 @@ export const ModalNotasExamenesPracticos: React.FC<ModalNotasExamenesPracticosPr
             });
         return map;
     }, [practicalExamEvaluations, selectedPeriod]);
+
+    const emptyZeroGhostsCount = useMemo(() => {
+        return practicalExamEvaluations.filter(e => !isValidPracticalExamEvaluation(e)).length;
+    }, [practicalExamEvaluations]);
+
+    const t2ValidCount = useMemo(() => {
+        return practicalExamEvaluations.filter(
+            e => e.examPeriod === 't2' && isValidPracticalExamEvaluation(e)
+        ).length;
+    }, [practicalExamEvaluations]);
+
+    const handleCleanEmptyZeroDrafts = () => {
+        if (emptyZeroGhostsCount === 0) return;
+        setPracticalExamEvaluations(prev => prev.filter(e => isValidPracticalExamEvaluation(e)));
+        addToast(`Se eliminaron ${emptyZeroGhostsCount} registros vacíos (0.00 sin evaluar).`, 'success');
+    };
+
+    const handleMoveT2ToT1 = () => {
+        if (t2ValidCount === 0) return;
+        if (!window.confirm(`¿Mover las ${t2ValidCount} notas válidas de "2º Trimestre (Ex. Final)" a "1º Trimestre"? También se limpiarán los borradores vacíos (0.00).`)) {
+            return;
+        }
+
+        setPracticalExamEvaluations(prev => {
+            const validOthers = prev.filter(e => e.examPeriod !== 't2' && isValidPracticalExamEvaluation(e));
+            const t1ByStudent = new Map<string, PracticalExamEvaluation>();
+            validOthers
+                .filter(e => e.examPeriod === 't1')
+                .forEach(e => t1ByStudent.set(e.studentId, e));
+
+            const remainingOthers = validOthers.filter(e => e.examPeriod !== 't1');
+
+            prev
+                .filter(e => e.examPeriod === 't2' && isValidPracticalExamEvaluation(e))
+                .forEach(ev => {
+                    const preserveAsDirect = Boolean(ev.isDirectEntry || !hasClassicT1RubricScores(ev));
+                    t1ByStudent.set(ev.studentId, {
+                        ...ev,
+                        id: `${ev.studentId}-t1`,
+                        examPeriod: 't1',
+                        isDirectEntry: preserveAsDirect,
+                    });
+                });
+
+            return [...remainingOthers, ...Array.from(t1ByStudent.values())];
+        });
+
+        setSelectedPeriod('t1');
+        addToast(`Se movieron ${t2ValidCount} notas de 2º Trimestre a 1º Trimestre.`, 'success');
+    };
 
     const handleGradeInput = (studentId: string, valStr: string) => {
         const cleaned = valStr.replace(',', '.');
@@ -180,6 +242,7 @@ export const ModalNotasExamenesPracticos: React.FC<ModalNotasExamenesPracticosPr
 
     const handleSave = () => {
         let updatedCount = 0;
+        const clearedByPeriod: Partial<Record<ExamPeriod, string[]>> = {};
 
         setPracticalExamEvaluations(prev => {
             const next = [...prev];
@@ -200,10 +263,11 @@ export const ModalNotasExamenesPracticos: React.FC<ModalNotasExamenesPracticosPr
                     const existingEval = existingIndex > -1 ? next[existingIndex] : undefined;
 
                     if (newGrade === null) {
-                        // Clear direct grade
+                        if (!clearedByPeriod[period.key]) clearedByPeriod[period.key] = [];
+                        clearedByPeriod[period.key]!.push(studentId);
+
                         if (existingIndex > -1) {
                             if (hasPracticalRubricScores(existingEval)) {
-                                // Keep existing rubric record untouched if clearing direct override, or clear finalScore
                                 next[existingIndex] = {
                                     ...existingEval!,
                                     finalScore: undefined,
@@ -243,6 +307,77 @@ export const ModalNotasExamenesPracticos: React.FC<ModalNotasExamenesPracticosPr
 
             return next;
         });
+
+        // Clean any matching instrumentGrades / academicGrades manual fallbacks for cleared students
+        const hasCleared = Object.keys(clearedByPeriod).length > 0;
+        if (hasCleared) {
+            setInstrumentGrades(prev => {
+                const next = { ...prev };
+                let changed = false;
+                (Object.entries(clearedByPeriod) as [ExamPeriod, string[]][]).forEach(([period, ids]) => {
+                    const actIds = new Set<string>(
+                        period === 't1' ? ['act_ep1', 'act-7'] :
+                        period === 't2' ? ['act_ep2', 'act-14'] :
+                        period === 't3' ? ['act_ep3'] : []
+                    );
+                    (Object.values(pcInstrumentosEvaluacion) as InstrumentoEvaluacion[]).forEach(inst => {
+                        const n = (inst.nombre || '').toLowerCase();
+                        if (n.includes('práctico') || n.includes('practico')) {
+                            (inst.activities || []).forEach(a => {
+                                if (a.trimester === period) actIds.add(a.id);
+                            });
+                        }
+                    });
+                    ids.forEach(studentId => {
+                        const studentInst = next[studentId];
+                        if (!studentInst) return;
+                        const copy = { ...studentInst };
+                        let stChanged = false;
+                        actIds.forEach(aid => {
+                            if (copy[aid] !== undefined && copy[aid] !== null) {
+                                copy[aid] = null;
+                                stChanged = true;
+                            }
+                        });
+                        if (stChanged) {
+                            next[studentId] = copy;
+                            changed = true;
+                        }
+                    });
+                });
+                return changed ? next : prev;
+            });
+
+            const manualKeyByPeriod: Record<ExamPeriod, string> = {
+                t1: 'exPracticoT1',
+                t2: 'exPracticoT2',
+                t3: 'exPracticoT3',
+                rec: 'exPracticoRec',
+            };
+            setAcademicGrades(prev => {
+                let changed = false;
+                const next = { ...prev };
+                (Object.entries(clearedByPeriod) as [ExamPeriod, string[]][]).forEach(([period, ids]) => {
+                    const mKey = manualKeyByPeriod[period];
+                    ids.forEach(studentId => {
+                        if (next[studentId]?.[period]?.manualGrades?.[mKey] !== undefined && next[studentId]?.[period]?.manualGrades?.[mKey] !== null) {
+                            next[studentId] = {
+                                ...next[studentId],
+                                [period]: {
+                                    ...next[studentId][period],
+                                    manualGrades: {
+                                        ...next[studentId][period].manualGrades,
+                                        [mKey]: null,
+                                    }
+                                }
+                            };
+                            changed = true;
+                        }
+                    });
+                });
+                return changed ? next : prev;
+            });
+        }
 
         addToast(
             updatedCount > 0
@@ -319,7 +454,27 @@ export const ModalNotasExamenesPracticos: React.FC<ModalNotasExamenesPracticosPr
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        {emptyZeroGhostsCount > 0 && (
+                            <button
+                                type="button"
+                                onClick={handleCleanEmptyZeroDrafts}
+                                className="px-3 py-1.5 rounded-lg text-xs font-semibold border bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 transition"
+                                title="Elimina registros vacíos guardados con 0.00 sin criterios puntuados"
+                            >
+                                Limpiar ceros vacíos ({emptyZeroGhostsCount})
+                            </button>
+                        )}
+                        {t2ValidCount > 0 && (
+                            <button
+                                type="button"
+                                onClick={handleMoveT2ToT1}
+                                className="px-3 py-1.5 rounded-lg text-xs font-semibold border bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100 transition"
+                                title="Mueve las notas guardadas en 2º Trimestre (Ex. Final) hacia 1º Trimestre"
+                            >
+                                Mover 2º Trim. → 1º Trim. ({t2ValidCount})
+                            </button>
+                        )}
                         <button
                             type="button"
                             onClick={() => setPasteMode(!pasteMode)}

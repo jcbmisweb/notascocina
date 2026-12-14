@@ -18,7 +18,15 @@ import { ExportButtons } from '../components/ExportButtons';
 import * as XLSX from 'xlsx';
 import { generateStudentFilePDF } from '../services/reportGenerator';
 import { calculateRAGrade, calculateCriterioGrade, calculateProyectoStudentAnalytics, getNumericValue, AnalyticsExtraContext } from '../services/academicAnalytics';
-import { calculateStudentPeriodAverages, calculateModularGrades, calculateStudentPcGradeComplete } from '../services/gradeCalculator';
+import {
+    DEFAULT_MODULE_GRADING_RULE,
+    applyGradeRounding,
+    evaluateStudentPcPeriods,
+    evaluateModularGrades,
+    evaluateCourseModuleSummary,
+    calculateStudentPcGradeComplete,
+    isValidPracticalExamEvaluation,
+} from '../services/gradeCalculator';
 import { ACADEMIC_EVALUATION_STRUCTURE, COURSE_MODULES, SERVICE_GRADE_WEIGHTS, PRACTICAL_EXAM_RUBRIC } from '../data/constants';
 import { getStudentInitials } from '../components/StudentAvatar';
 
@@ -147,7 +155,8 @@ const FichaAlumno: React.FC<FichaAlumnoProps> = ({ student, initialTab = 'genera
     handleDeleteEntryExitRecord,
     addToast,
     femConfigs,
-    pcFemSettings
+    pcFemSettings,
+    gradingRules
   } = useAppContext();
 
   const [isEditing, setIsEditing] = useState(false);
@@ -876,15 +885,23 @@ const FichaAlumno: React.FC<FichaAlumnoProps> = ({ student, initialTab = 'genera
              <div className="space-y-8">
                 {/* Resumen del Módulo Principal (PC) with Medias Ponderadas & FEM */}
                 {(() => {
-                    const periodAverages = calculateStudentPeriodAverages(
-                        allAcademicGrades[student.id], 
+                    const pcRule = gradingRules?.pc || DEFAULT_MODULE_GRADING_RULE;
+                    const periodEvals = evaluateStudentPcPeriods(
+                        allAcademicGrades[student.id],
                         allCalculatedGrades[student.id],
                         student.id,
                         instrumentGrades,
-                        pcInstrumentosEvaluacion
+                        pcInstrumentosEvaluacion,
+                        pcRule
                     );
+                    const periodAverages: Record<string, number | null> = {
+                        t1: periodEvals.t1?.roundedAverage ?? null,
+                        t2: periodEvals.t2?.roundedAverage ?? null,
+                        t3: periodEvals.t3?.roundedAverage ?? null,
+                        rec: periodEvals.rec?.roundedAverage ?? null,
+                    };
                     const femConfig = femConfigs[student.id];
-                    const complete = calculateStudentPcGradeComplete(periodAverages, femConfig, pcFemSettings);
+                    const complete = calculateStudentPcGradeComplete(periodAverages, femConfig, pcFemSettings, pcRule, periodEvals);
                     
                     return (
                         <div className="bg-white shadow-md rounded-lg overflow-hidden border border-blue-100 p-6 space-y-6">
@@ -895,29 +912,38 @@ const FichaAlumno: React.FC<FichaAlumnoProps> = ({ student, initialTab = 'genera
                                 </h3>
                                 {complete.isFailedAcademic && (
                                     <span className="px-2 py-1 bg-red-100 text-red-700 font-bold text-[10px] uppercase rounded">
-                                        PC Ordinario No Superado (Sin Acceso a FEM/FCT)
+                                        {complete.blockedByMinGrade ? complete.statusText : 'PC Ordinario No Superado (Sin Acceso a FEM/FCT)'}
                                     </span>
                                 )}
                             </div>
 
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                                <div className="p-3 bg-gray-50 rounded-lg text-center border">
+                                <div className={`p-3 rounded-lg text-center border ${periodEvals.t1?.blockedByMinGrade ? 'bg-red-50 border-red-200' : 'bg-gray-50'}`}>
                                     <p className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider">1º Trimestre (PC)</p>
-                                    <p className={`text-xl font-black mt-1 ${periodAverages.t1 !== null && periodAverages.t1 < 5 ? 'text-red-500' : 'text-blue-600'}`}>
+                                    <p className={`text-xl font-black mt-1 ${periodAverages.t1 !== null && !periodEvals.t1?.isPassed ? 'text-red-600' : 'text-blue-600'}`}>
                                         {periodAverages.t1 !== null ? periodAverages.t1.toFixed(2) : '-'}
                                     </p>
+                                    {periodEvals.t1?.blockedByMinGrade && (
+                                        <p className="text-[11px] font-bold text-red-700 mt-1 leading-tight">{periodEvals.t1.statusText}</p>
+                                    )}
                                 </div>
-                                <div className="p-3 bg-gray-50 rounded-lg text-center border">
+                                <div className={`p-3 rounded-lg text-center border ${periodEvals.t2?.blockedByMinGrade ? 'bg-red-50 border-red-200' : 'bg-gray-50'}`}>
                                     <p className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider">2º Trimestre (PC)</p>
-                                    <p className={`text-xl font-black mt-1 ${periodAverages.t2 !== null && periodAverages.t2 < 5 ? 'text-red-500' : 'text-blue-600'}`}>
+                                    <p className={`text-xl font-black mt-1 ${periodAverages.t2 !== null && !periodEvals.t2?.isPassed ? 'text-red-600' : 'text-blue-600'}`}>
                                         {periodAverages.t2 !== null ? periodAverages.t2.toFixed(2) : '-'}
                                     </p>
+                                    {periodEvals.t2?.blockedByMinGrade && (
+                                        <p className="text-[11px] font-bold text-red-700 mt-1 leading-tight">{periodEvals.t2.statusText}</p>
+                                    )}
                                 </div>
-                                <div className="p-3 bg-gray-50 rounded-lg text-center border">
+                                <div className={`p-3 rounded-lg text-center border ${periodEvals.rec?.blockedByMinGrade ? 'bg-red-50 border-red-200' : 'bg-gray-50'}`}>
                                     <p className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider">Recuperación (REC)</p>
-                                    <p className={`text-xl font-black mt-1 ${periodAverages.rec !== null && periodAverages.rec < 5 ? 'text-red-500' : 'text-amber-600'}`}>
+                                    <p className={`text-xl font-black mt-1 ${periodAverages.rec !== null && !periodEvals.rec?.isPassed ? 'text-red-600' : 'text-amber-600'}`}>
                                         {periodAverages.rec !== null ? periodAverages.rec.toFixed(2) : '-'}
                                     </p>
+                                    {periodEvals.rec?.blockedByMinGrade && (
+                                        <p className="text-[11px] font-bold text-red-700 mt-1 leading-tight">{periodEvals.rec.statusText}</p>
+                                    )}
                                 </div>
                                 <div className="p-3 bg-purple-50/50 rounded-lg text-center border border-purple-100">
                                     <p className="text-[10px] font-semibold text-purple-600 uppercase tracking-wider">Prácticas (FEM / FCT)</p>
@@ -931,7 +957,11 @@ const FichaAlumno: React.FC<FichaAlumnoProps> = ({ student, initialTab = 'genera
                                 <div className="text-left">
                                     <h4 className="font-bold text-sky-900 text-sm">Resumen de Ponderación Final</h4>
                                     <p className="text-[11px] text-sky-800 mt-1">
-                                        {complete.isFctActive ? (
+                                        {complete.blockedByMinGrade ? (
+                                            <span className="text-red-700 font-bold">
+                                                {complete.statusText}. Al haber apartado(s) por debajo del mínimo ({pcRule.minGradeToPass.toFixed(2)}), el módulo figura como suspenso y no se suman las prácticas.
+                                            </span>
+                                        ) : complete.isFctActive ? (
                                             "Evaluación bajo plan extinguido: la parte de FCT no modifica nota final. Nota académica: 100%."
                                         ) : complete.isFemActive && !complete.isFailedAcademic ? (
                                             `Fórmula ponderada del curso: ${pcFemSettings.pcWeight}% Parte Académica (${complete.academicGrade?.toFixed(2)}) + ${pcFemSettings.femWeight}% Prácticas FEM (${complete.femGrade?.toFixed(2)}).`
@@ -942,11 +972,14 @@ const FichaAlumno: React.FC<FichaAlumnoProps> = ({ student, initialTab = 'genera
                                         )}
                                     </p>
                                 </div>
-                                <div className="p-3 bg-white shadow-sm border rounded-lg text-center min-w-[150px]">
+                                <div className={`p-3 shadow-sm border rounded-lg text-center min-w-[165px] ${complete.blockedByMinGrade ? 'bg-red-50 border-red-200' : 'bg-white'}`}>
                                     <p className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">Calificación Final</p>
-                                    <p className={`text-3xl font-black mt-1 ${complete.finalGrade !== null && complete.finalGrade < 5 ? 'text-red-600' : 'text-emerald-600'}`}>
+                                    <p className={`text-3xl font-black mt-1 ${complete.finalGrade !== null && (complete.finalGrade < 5 || complete.blockedByMinGrade) ? 'text-red-600' : 'text-emerald-600'}`}>
                                         {complete.finalGrade !== null ? complete.finalGrade.toFixed(2) : '-'}
                                     </p>
+                                    {complete.blockedByMinGrade && (
+                                        <p className="text-[10px] font-bold text-red-700 mt-1">{complete.statusText}</p>
+                                    )}
                                 </div>
                             </div>
                         </div>
@@ -1053,10 +1086,10 @@ const FichaAlumno: React.FC<FichaAlumnoProps> = ({ student, initialTab = 'genera
                                  </tr>
                              </thead>
                              <tbody className="[&>tr:nth-child(even)]:bg-gray-50">
-                                {['t1', 't2', 'rec', 'jun'].map(pKey => {
-                                    const trTitle = { t1: '1º Trimestre', t2: '2º Trimestre', rec: 'Recuperación', jun: 'Junio' }[pKey] || pKey;
+                                {(['t1', 't2', 'rec', 't3'] as const).map(pKey => {
+                                    const trTitle = { t1: '1º Trimestre', t2: '2º Trimestre', rec: 'Recuperación', t3: '3º Trimestre / Junio' }[pKey] || pKey;
                                     const practicalEval = allPracticalExamEvaluations.find(e => e.studentId === student.id && e.examPeriod === pKey);
-                                    const finalScore = practicalEval?.finalScore ?? null;
+                                    const finalScore = isValidPracticalExamEvaluation(practicalEval) ? (practicalEval?.finalScore ?? null) : null;
                                     const expandedKey = `academico-practicos-${pKey}`;
                                     const isExpanded = expandedAcademicRows.has(expandedKey);
 
@@ -1071,7 +1104,7 @@ const FichaAlumno: React.FC<FichaAlumnoProps> = ({ student, initialTab = 'genera
                                                             value={finalScore ?? ''}
                                                             onChange={(e) => {
                                                                 const val = parseFloat(e.target.value);
-                                                                setPracticalExamEvaluations(prev => prev.map(ev => ev.studentId === student.id && ev.examPeriod === pKey ? {...ev, finalScore: isNaN(val) ? null : val} : ev));
+                                                                setPracticalExamEvaluations(prev => prev.map(ev => ev.studentId === student.id && ev.examPeriod === pKey ? {...ev, finalScore: isNaN(val) ? undefined : val, isDirectEntry: !isNaN(val)} : ev));
                                                             }}
                                                             className="w-16 p-1 border rounded text-center"
                                                         />
@@ -1311,62 +1344,95 @@ const FichaAlumno: React.FC<FichaAlumnoProps> = ({ student, initialTab = 'genera
                     <h3 className="text-lg font-bold text-gray-800 p-4 border-b">Resumen de Otros Módulos</h3>
                      <div className="overflow-x-auto">
                            <table className="min-w-full text-sm text-center">
-                                <thead className="bg-gray-50 text-xs text-gray-600 uppercase"><tr><th className="px-4 py-3 text-left">Módulo</th><th>T1</th><th>T2</th><th>T3</th><th>REC</th><th className="px-4 py-3">Media Final</th></tr></thead>
+                                <thead className="bg-gray-50 text-xs text-gray-600 uppercase"><tr><th className="px-4 py-3 text-left">Módulo</th><th>T1</th><th>T2</th><th>T3</th><th>REC</th><th className="px-4 py-3">Media Final</th><th className="px-4 py-3 text-left">Estado</th></tr></thead>
                                 <tbody className="[&>tr:nth-child(even)]:bg-gray-50">
                                     {COURSE_MODULES.map(mod => {
                                         const isConvalidated = allCourseGrades[student.id]?.[mod.name]?.isConvalidated;
-                                        
-                                        let gradesObj: { t1: number | null, t2: number | null, t3: number | null, final: number | null };
+                                        const recVal = allCourseGrades[student.id]?.[mod.name]?.rec ?? null;
+
+                                        let t1Val: number | null = null;
+                                        let t2Val: number | null = null;
+                                        let t3Val: number | null = null;
+                                        let finalVal: number | null = null;
+                                        let t1Failed = false;
+                                        let t2Failed = false;
+                                        let t3Failed = false;
+                                        let finalPassed = false;
+                                        let finalBlocked = false;
+                                        let statusText = '-';
                                         let calculated = false;
 
-                                        if (mod.name === 'Optativa') {
-                                            const modCalc = calculateModularGrades(student.id, instrumentGrades, optativaInstrumentosEvaluacion, allCalculatedGrades[student.id]);
-                                            const storedOpt = allCourseGrades[student.id]?.['Optativa'] || allCourseGrades[student.id]?.['optativa'] || allCourseGrades[student.id]?.['Optativo'] || {};
-                                            const t1 = modCalc.t1 ?? getNumericValue(storedOpt.t1);
-                                            const t2 = modCalc.t2 ?? getNumericValue(storedOpt.t2);
-                                            const valid = [t1, t2].filter((g): g is number => g !== null && !isNaN(g));
-                                            gradesObj = {
-                                                t1,
-                                                t2,
-                                                t3: null,
-                                                final: modCalc.final ?? (valid.length > 0 ? valid.reduce((a, b) => a + b, 0) / valid.length : getNumericValue((storedOpt as any).final))
-                                            };
+                                        if (mod.name === 'Optativa' || mod.name === 'Proyecto') {
+                                            const modRule = mod.name === 'Optativa'
+                                                ? (gradingRules?.optativa || DEFAULT_MODULE_GRADING_RULE)
+                                                : (gradingRules?.proyecto || DEFAULT_MODULE_GRADING_RULE);
+                                            const modEval = evaluateModularGrades(
+                                                student.id,
+                                                instrumentGrades,
+                                                mod.name === 'Optativa' ? optativaInstrumentosEvaluacion : proyectoInstrumentosEvaluacion,
+                                                allCalculatedGrades[student.id],
+                                                modRule,
+                                                mod.name === 'Proyecto'
+                                                    ? { proyectoGroups, proyectoEvaluations, courseGrades: allCourseGrades }
+                                                    : undefined
+                                            );
                                             calculated = true;
-                                        } else if (mod.name === 'Proyecto') {
-                                            const proyAnalytics = calculateProyectoStudentAnalytics(student.id, proyectoGroups, proyectoEvaluations, allCourseGrades);
-                                            const storedProy = allCourseGrades[student.id]?.['Proyecto'] || allCourseGrades[student.id]?.['proyecto'] || {};
-                                            gradesObj = {
-                                                t1: getNumericValue(storedProy.t1),
-                                                t2: getNumericValue(storedProy.t2),
-                                                t3: proyAnalytics.finalGrade ?? getNumericValue(storedProy.t3),
-                                                final: proyAnalytics.finalGrade ?? getNumericValue((storedProy as any).final)
-                                            };
-                                            calculated = true;
+                                            if (mod.name === 'Optativa') {
+                                                const storedOpt = allCourseGrades[student.id]?.['Optativa'] || allCourseGrades[student.id]?.['optativa'] || allCourseGrades[student.id]?.['Optativo'] || {};
+                                                t1Val = modEval.t1 ?? applyGradeRounding(getNumericValue(storedOpt.t1), modRule.roundingMode);
+                                                t2Val = modEval.t2 ?? applyGradeRounding(getNumericValue(storedOpt.t2), modRule.roundingMode);
+                                                t3Val = modEval.t3 ?? applyGradeRounding(getNumericValue(storedOpt.t3), modRule.roundingMode);
+                                            } else {
+                                                const proyAnalytics = calculateProyectoStudentAnalytics(student.id, proyectoGroups, proyectoEvaluations, allCourseGrades);
+                                                const storedProy = allCourseGrades[student.id]?.['Proyecto'] || allCourseGrades[student.id]?.['proyecto'] || {};
+                                                t1Val = modEval.t1 ?? applyGradeRounding(getNumericValue(storedProy.t1), modRule.roundingMode);
+                                                t2Val = modEval.t2 ?? applyGradeRounding(getNumericValue(storedProy.t2), modRule.roundingMode);
+                                                t3Val = applyGradeRounding(proyAnalytics.finalGrade ?? null, modRule.roundingMode) ?? modEval.t3 ?? applyGradeRounding(getNumericValue(storedProy.t3), modRule.roundingMode);
+                                            }
+
+                                            t1Failed = t1Val !== null && (modEval.t1 !== null ? !modEval.periods.t1.isPassed : t1Val < 5);
+                                            t2Failed = t2Val !== null && (modEval.t2 !== null ? !modEval.periods.t2.isPassed : t2Val < 5);
+                                            t3Failed = t3Val !== null && (modEval.t3 !== null ? !modEval.periods.t3.isPassed : t3Val < 5);
+
+                                            if (recVal !== null && !isNaN(recVal)) {
+                                                finalVal = applyGradeRounding(recVal, modRule.roundingMode);
+                                                finalPassed = finalVal !== null && finalVal >= 5;
+                                                statusText = finalPassed ? 'Aprobado (Rec.)' : 'Suspenso';
+                                            } else {
+                                                const valid = [t1Val, t2Val, mod.trimesters === 3 ? t3Val : null].filter((g): g is number => g !== null && !isNaN(g));
+                                                finalVal = modEval.final ?? (valid.length > 0 ? applyGradeRounding(valid.reduce((a, b) => a + b, 0) / valid.length, modRule.roundingMode) : null);
+                                                finalBlocked = modEval.periods.final.blockedByMinGrade;
+                                                finalPassed = finalVal !== null && finalVal >= 5 && !finalBlocked;
+                                                statusText = modEval.final !== null ? modEval.periods.final.statusText : (finalVal === null ? '-' : finalPassed ? 'Aprobado' : 'Suspenso');
+                                            }
                                         } else {
                                             const stored = allCourseGrades[student.id]?.[mod.name] || {};
-                                            const valid = [stored.t1, stored.t2, mod.trimesters === 3 ? stored.t3 : null].filter(g => g !== null && g !== undefined) as number[];
-                                            gradesObj = {
-                                                t1: stored.t1 ?? null,
-                                                t2: stored.t2 ?? null,
-                                                t3: stored.t3 ?? null,
-                                                final: valid.length > 0 ? (valid.reduce((a,b) => a+b, 0) / valid.length) : null
-                                            };
+                                            t1Val = stored.t1 ?? null;
+                                            t2Val = stored.t2 ?? null;
+                                            t3Val = stored.t3 ?? null;
+                                            const summary = evaluateCourseModuleSummary(t1Val, t2Val, mod.trimesters === 3 ? t3Val : null, recVal, DEFAULT_MODULE_GRADING_RULE);
+                                            finalVal = summary.roundedAverage;
+                                            finalBlocked = summary.blockedByMinGrade;
+                                            finalPassed = summary.isPassed;
+                                            statusText = summary.statusText;
+                                            t1Failed = t1Val !== null && t1Val < 5;
+                                            t2Failed = t2Val !== null && t2Val < 5;
+                                            t3Failed = t3Val !== null && t3Val < 5;
                                         }
-
-                                        const recVal = allCourseGrades[student.id]?.[mod.name]?.rec ?? null;
 
                                         return (
                                             <tr key={mod.name}>
                                                 <td className="px-4 py-2 text-left font-medium">{mod.name}</td>
                                                 {isConvalidated ? (
-                                                    <td colSpan={5} className="text-center font-bold text-green-600 bg-green-50">CONVALIDADA</td>
+                                                    <td colSpan={6} className="text-center font-bold text-green-600 bg-green-50">CONVALIDADA</td>
                                                 ) : (
                                                     <>
-                                                        <td className={calculated ? "bg-gray-50 font-medium" : ""}>{gradesObj.t1 !== null ? <span className={gradesObj.t1 < 5 ? 'text-red-500' : 'text-green-600'}>{gradesObj.t1.toFixed(2)}</span> : '-'}</td>
-                                                        <td className={calculated ? "bg-gray-50 font-medium" : ""}>{gradesObj.t2 !== null ? <span className={gradesObj.t2 < 5 ? 'text-red-500' : 'text-green-600'}>{gradesObj.t2.toFixed(2)}</span> : '-'}</td>
-                                                        <td className={calculated ? "bg-gray-50 font-medium" : ""}>{mod.trimesters === 3 ? (gradesObj.t3 !== null ? <span className={gradesObj.t3 < 5 ? 'text-red-500' : 'text-green-600'}>{gradesObj.t3.toFixed(2)}</span> : '-') : <span className="text-gray-400">N/A</span>}</td>
+                                                        <td className={calculated ? "bg-gray-50 font-medium" : ""}>{t1Val !== null ? <span className={t1Failed ? 'text-red-600 font-bold' : 'text-green-600'}>{t1Val.toFixed(2)}</span> : '-'}</td>
+                                                        <td className={calculated ? "bg-gray-50 font-medium" : ""}>{t2Val !== null ? <span className={t2Failed ? 'text-red-600 font-bold' : 'text-green-600'}>{t2Val.toFixed(2)}</span> : '-'}</td>
+                                                        <td className={calculated ? "bg-gray-50 font-medium" : ""}>{mod.trimesters === 3 ? (t3Val !== null ? <span className={t3Failed ? 'text-red-600 font-bold' : 'text-green-600'}>{t3Val.toFixed(2)}</span> : '-') : <span className="text-gray-400">N/A</span>}</td>
                                                         <td>{recVal !== null ? <span className={recVal < 5 ? 'text-red-500' : 'text-green-600'}>{recVal.toFixed(2)}</span> : '-'}</td>
-                                                        <td className={`font-bold ${gradesObj.final !== null ? (gradesObj.final < 5 ? 'text-red-600' : 'text-green-600') : ''}`}>{gradesObj.final?.toFixed(2) ?? '-'}</td>
+                                                        <td className={`font-bold ${finalVal !== null ? (!finalPassed ? 'text-red-600 bg-red-50' : 'text-green-600') : ''}`}>{finalVal?.toFixed(2) ?? '-'}</td>
+                                                        <td className={`px-4 py-2 text-left text-xs ${finalVal === null ? 'text-gray-400' : finalBlocked ? 'text-red-700 font-bold bg-red-50' : !finalPassed ? 'text-red-600 font-semibold' : 'text-emerald-700 font-semibold'}`}>{finalVal !== null ? statusText : '-'}</td>
                                                     </>
                                                 )}
                                             </tr>

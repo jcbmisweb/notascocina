@@ -1,10 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { PencilIcon, SaveIcon, PlusIcon, TrashIcon, ChevronDownIcon, ChevronRightIcon, XIcon, LockClosedIcon, LockOpenIcon, ExportIcon, LightbulbIcon } from '../components/icons';
+import { PencilIcon, SaveIcon, PlusIcon, TrashIcon, ChevronDownIcon, ChevronRightIcon, XIcon, LockClosedIcon, LockOpenIcon, ExportIcon, LightbulbIcon, SettingsIcon, AlertTriangleIcon } from '../components/icons';
 import { downloadPdfWithTables, downloadExcel } from '../components/printUtils';
 import { ExportButtons } from '../components/ExportButtons';
 import { useAppContext } from '../context/AppContext';
-import { InstrumentoEvaluacion, EvaluationActivity, Student, AcademicGrades, StudentCalculatedGrades, ActivityGrade } from '../types';
+import { InstrumentoEvaluacion, EvaluationActivity, Student, AcademicGrades, StudentCalculatedGrades, ActivityGrade, ModuleGradingRule, RoundingMode } from '../types';
 import { StudentAvatar, formatStudentFullName } from '../components/StudentAvatar';
+import { DEFAULT_MODULE_GRADING_RULE, applyGradeRounding, formatRuleGrade } from '../services/gradeCalculator';
 
 
 interface InstrumentoFormModalProps {
@@ -77,6 +78,17 @@ const InstrumentoFormModal: React.FC<InstrumentoFormModalProps> = ({ isOpen, onC
                         <label className="block text-sm font-medium text-gray-700">Peso Total (%)</label>
                         <input type="number" name="pesoTotal" value={formData.pesoTotal || ''} onChange={handleChange} min="0" max="100" className="mt-1 w-full p-2 border rounded-md" />
                     </div>
+                    <div className="p-3 bg-gray-50 border rounded-md">
+                        <label className="flex items-center gap-2 text-sm font-medium text-gray-700 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={formData.requiereMinimo !== false}
+                                onChange={e => setFormData({ ...formData, requiereMinimo: e.target.checked })}
+                                className="rounded text-purple-600 focus:ring-purple-500 w-4 h-4"
+                            />
+                            <span>Exigir nota mínima para aprobar el trimestre / módulo</span>
+                        </label>
+                    </div>
                     <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">Actividades de Evaluación</label>
                         <div className="space-y-2 border p-3 rounded-md bg-gray-50 max-h-60 overflow-y-auto">
@@ -121,7 +133,8 @@ const GradesMatrix: React.FC<{
     instrument: InstrumentoEvaluacion;
     module: 'pc' | 'optativa' | 'proyecto';
 }> = ({ instrument, module }) => {
-    const { students, instrumentGrades, setInstrumentGrades, calculatedStudentGrades, addToast, teacherData, instituteData, isStudentConvalidated } = useAppContext();
+    const { students, instrumentGrades, setInstrumentGrades, calculatedStudentGrades, addToast, teacherData, instituteData, isStudentConvalidated, gradingRules } = useAppContext();
+    const moduleRule = gradingRules?.[module] || DEFAULT_MODULE_GRADING_RULE;
     const sortedStudents = useMemo(
         () => [...students].filter(s => !isStudentConvalidated(s.id, module)).sort((a,b) => a.apellido1.localeCompare(b.apellido1)),
         [students, module, isStudentConvalidated]
@@ -271,7 +284,7 @@ const GradesMatrix: React.FC<{
             })
         ])];
 
-        if (format === 'pdf') downloadPdfWithTables(`Instrumento: ${instrument.nombre}`, headers, bodies, teacherData, instituteData);
+        if (format === 'pdf') downloadPdfWithTables(`Instrumento: ${instrument.nombre}`, headers, bodies, teacherData, instituteData, module);
         else downloadExcel(`Instrumento: ${instrument.nombre}`, headers, bodies);
     };
 
@@ -395,7 +408,12 @@ const GradesMatrix: React.FC<{
                                     }
                                 }
 
-                                const finalGrade = isCalculatedInstrument ? (calculatedGrade ?? 0) : Math.max(activityGrade.normal ?? 0, activityGrade.rec1 ?? 0, activityGrade.rec2 ?? 0);
+                                const rawFinalGrade = isCalculatedInstrument ? (calculatedGrade ?? 0) : Math.max(activityGrade.normal ?? 0, activityGrade.rec1 ?? 0, activityGrade.rec2 ?? 0);
+                                const hasFinalValue = isCalculatedInstrument ? (calculatedGrade !== null) : (activityGrade.normal !== null || activityGrade.rec1 !== null || activityGrade.rec2 !== null);
+                                const displayFinal = hasFinalValue
+                                    ? (moduleRule.roundInstruments ? applyGradeRounding(rawFinalGrade, moduleRule.roundingMode)! : rawFinalGrade)
+                                    : null;
+                                const isBelowMin = displayFinal !== null && moduleRule.requireMinGradeToPass && instrument.requiereMinimo !== false && displayFinal < moduleRule.minGradeToPass;
 
                                 return (
                                     <React.Fragment key={act.id}>
@@ -494,7 +512,12 @@ const GradesMatrix: React.FC<{
                                                 </div>
                                             )}
                                         </td>
-                                        <td className="p-2 border text-center font-bold">{(isCalculatedInstrument ? (calculatedGrade !== null) : (finalGrade > 0)) ? finalGrade.toFixed(2) : '-'}</td>
+                                        <td
+                                            className={`p-2 border text-center font-bold ${isBelowMin ? 'bg-red-50 text-red-700' : ''}`}
+                                            title={isBelowMin ? `Por debajo del mínimo exigido (${moduleRule.minGradeToPass.toFixed(2)})` : undefined}
+                                        >
+                                            {displayFinal !== null ? displayFinal.toFixed(2) : '-'}
+                                        </td>
                                     </React.Fragment>
                                 );
                             })}
@@ -512,7 +535,10 @@ interface InstrumentosViewProps {
 
 const InstrumentosView: React.FC<InstrumentosViewProps> = ({ module }) => {
     const context = useAppContext();
-    const { addToast } = context;
+    const { addToast, gradingRules, updateModuleGradingRule } = context;
+
+    const moduleRule: ModuleGradingRule = gradingRules?.[module] || DEFAULT_MODULE_GRADING_RULE;
+    const moduleLabel = module === 'pc' ? 'Productos Culinarios' : module === 'optativa' ? 'Optativa' : 'Proyecto';
     
     const [
         instrumentosEvaluacion, 
@@ -539,7 +565,7 @@ const InstrumentosView: React.FC<InstrumentosViewProps> = ({ module }) => {
     }, [instrumentosEvaluacion]);
 
     const handleOpenModal = (data: InstrumentoEvaluacion | null) => {
-        setModalState({ isOpen: true, data: data || { id: `inst_${Date.now()}`, nombre: '', descripcion: '', pesoTotal: 0, activities: [] } });
+        setModalState({ isOpen: true, data: data || { id: `inst_${Date.now()}`, nombre: '', descripcion: '', pesoTotal: 0, requiereMinimo: true, activities: [] } });
     };
 
     const handleCloseModal = () => setModalState({ isOpen: false, data: null });
@@ -556,6 +582,26 @@ const InstrumentosView: React.FC<InstrumentosViewProps> = ({ module }) => {
             [updatedInstrument.id]: updatedInstrument,
         }));
     };
+
+    const handleToggleInstrumentMin = (inst: InstrumentoEvaluacion, checked: boolean) => {
+        const updated = { ...inst, requiereMinimo: checked };
+        setLocalInstrumentos(prev => ({ ...prev, [inst.id]: updated }));
+        setInstrumentosEvaluacion(prev => ({ ...prev, [inst.id]: updated }));
+        addToast(
+            checked
+                ? `'${inst.nombre}' ahora exige nota mínima (${moduleRule.minGradeToPass.toFixed(1)}).`
+                : `'${inst.nombre}' ya no exige nota mínima obligatoria.`,
+            'info'
+        );
+    };
+
+    const handleRuleChange = (patch: Partial<ModuleGradingRule>) => {
+        const nextRule: ModuleGradingRule = {
+            ...moduleRule,
+            ...patch,
+        };
+        updateModuleGradingRule(module, nextRule);
+    };
     
     const handleSaveAllPonderaciones = () => {
         const totalPeso = (Object.values(localInstrumentos) as InstrumentoEvaluacion[]).reduce((sum, inst) => sum + (inst.pesoTotal || 0), 0);
@@ -564,17 +610,19 @@ const InstrumentosView: React.FC<InstrumentosViewProps> = ({ module }) => {
             return;
         }
         setInstrumentosEvaluacion(localInstrumentos);
-        addToast('Ponderaciones guardadas con éxito.', 'success');
+        addToast('Ponderaciones y reglas guardadas con éxito.', 'success');
     };
 
     const totalPeso = useMemo(() => (Object.values(localInstrumentos) as InstrumentoEvaluacion[]).reduce((sum, inst) => sum + (inst.pesoTotal || 0), 0), [localInstrumentos]);
 
+    const exampleSamples = [4.98, 5.25, 5.5];
+
     return (
         <div>
-            <header className="flex justify-between items-center mb-8">
+            <header className="flex flex-wrap justify-between items-center gap-4 mb-6">
                 <div>
                     <h1 className="text-3xl font-bold text-gray-800 flex items-center"><PencilIcon className="w-8 h-8 mr-3 text-purple-500"/>Planificación y Ponderación</h1>
-                    <p className="text-gray-500 mt-1">Define el peso de cada instrumento y visualiza las notas asociadas.</p>
+                    <p className="text-gray-500 mt-1">Define el peso, redondeo y nota mínima de cada instrumento en {moduleLabel}.</p>
                 </div>
                 <div className="flex items-center space-x-2">
                     <button onClick={() => handleOpenModal(null)} className="flex items-center bg-blue-500 text-white px-4 py-2 rounded-lg font-semibold hover:bg-blue-600 transition">
@@ -587,68 +635,219 @@ const InstrumentosView: React.FC<InstrumentosViewProps> = ({ module }) => {
             </header>
 
             {/* Info Banner for Exams & Locks */}
-            <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 mb-6 text-xs text-amber-950 flex items-start gap-3 shadow-xs">
+            <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 mb-5 text-xs text-amber-950 flex items-start gap-3 shadow-xs">
                 <div className="p-2 bg-amber-200/90 rounded-lg text-amber-900 flex-shrink-0 mt-0.5">
                     <LightbulbIcon className="w-5 h-5 text-amber-900" />
                 </div>
                 <div className="space-y-1">
-                    <span className="font-bold text-sm text-amber-950 block">💡 ¿Dónde poner las notas de exámenes teóricos y cómo funcionan los candados?</span>
+                    <span className="font-bold text-sm text-amber-950 block">¿Dónde poner las notas de exámenes teóricos y cómo funcionan los candados?</span>
                     <p className="text-amber-900 leading-relaxed">
                         Haz clic sobre el instrumento <b>"Examen"</b> en la lista inferior para desplegar la tabla de notas.
-                        Por defecto, los <b>candados están abiertos (icono verde 🔓)</b> para que puedas escribir sin obstáculos. Si alguna columna estuviese bloqueada (candado rojo 🔒), haz clic sobre el candado en la cabecera o directamente sobre la casilla para abrirlo al instante.
+                        Por defecto, los <b>candados están abiertos</b> para que puedas escribir sin obstáculos. Si alguna columna estuviese bloqueada, haz clic sobre el candado en la cabecera o directamente sobre la casilla para abrirlo al instante.
                     </p>
                 </div>
             </div>
 
-            <div className="bg-white rounded-lg shadow-sm overflow-hidden">
-                <table className="min-w-full text-sm">
-                    <thead className="bg-gray-50">
-                        <tr>
-                            <th className="px-4 py-3 text-left font-semibold text-gray-600 w-1/3">Tipo de Instrumento</th>
-                            <th className="px-4 py-3 text-center font-semibold text-gray-600">Valor Total (%)</th>
-                            <th className="px-4 py-3 text-center font-semibold text-gray-600">Nº Actividades</th>
-                            <th className="px-4 py-3 text-center font-semibold text-gray-600">Acciones</th>
-                        </tr>
-                    </thead>
-                </table>
-                <div className="space-y-1">
-                    {(Object.values(localInstrumentos) as InstrumentoEvaluacion[]).map((inst) => {
-                        const isExpanded = expandedInstrument === inst.id;
-                        return (
-                            <div key={inst.id} className="border-t">
-                                <div className="flex items-center">
-                                    <div className="w-1/3 px-4 py-3 font-medium">
-                                        <button onClick={() => setExpandedInstrument(isExpanded ? null : inst.id)} className="flex items-center gap-2 w-full text-left">
-                                            {isExpanded ? <ChevronDownIcon className="w-4 h-4"/> : <ChevronRightIcon className="w-4 h-4"/>}
-                                            {inst.nombre}
-                                        </button>
-                                    </div>
-                                    <div className="w-1/4 px-4 py-3">
-                                        <input 
-                                            type="number" 
-                                            value={inst.pesoTotal || ''}
-                                            onChange={e => handleUpdateInstrumentLocally({ ...inst, pesoTotal: parseInt(e.target.value) || 0 })}
-                                            className="w-24 mx-auto p-1.5 text-center bg-yellow-50 border rounded-md"
-                                            min="0" max="100"
-                                        />
-                                    </div>
-                                    <div className="w-1/4 px-4 py-3 text-center font-medium">{inst.activities.length}</div>
-                                    <div className="w-1/4 px-4 py-3 text-center">
-                                        <div className="flex justify-center items-center space-x-2">
-                                            <button onClick={() => handleOpenModal(inst)} className="p-2 text-gray-500 hover:text-blue-600 hover:bg-gray-100 rounded-full"><PencilIcon className="w-4 h-4" /></button>
-                                            <button onClick={() => handleDeleteInstrumento(inst.id)} className="p-2 text-gray-500 hover:text-red-600 hover:bg-gray-100 rounded-full"><TrashIcon className="w-4 h-4" /></button>
-                                        </div>
-                                    </div>
-                                </div>
-                                {isExpanded && (
-                                    <div className="p-4 bg-gray-50 border-t">
-                                        <h4 className="font-semibold text-md mb-2 text-gray-700">Desglose de Notas del Instrumento: {inst.nombre}</h4>
-                                        <GradesMatrix instrument={inst} module={module} />
-                                    </div>
-                                )}
+            {/* Grading Rules Panel: Rounding & Minimum Grade Required per Apartado */}
+            <section className="bg-white border border-purple-200 rounded-xl p-5 mb-6 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b border-gray-100">
+                    <div className="flex items-center gap-2.5">
+                        <div className="p-2 bg-purple-100 text-purple-700 rounded-lg">
+                            <SettingsIcon className="w-5 h-5" />
+                        </div>
+                        <div>
+                            <h2 className="text-base font-bold text-gray-800">
+                                Reglas de Redondeo y Nota Mínima por Apartado ({moduleLabel})
+                            </h2>
+                            <p className="text-xs text-gray-500">
+                                Configura cómo se redondean las medias y si un apartado suspenso impide aprobar cada trimestre y el módulo.
+                            </p>
+                        </div>
+                    </div>
+                    <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md">
+                        Guardado automático activo
+                    </span>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {/* Left: Rounding Rules */}
+                    <div className="p-4 bg-gray-50 rounded-lg border border-gray-200 space-y-3">
+                        <div>
+                            <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                                Criterio de Redondeo de Notas
+                            </label>
+                            <select
+                                value={moduleRule.roundingMode}
+                                onChange={e => handleRuleChange({ roundingMode: e.target.value as RoundingMode })}
+                                className="w-full p-2 text-sm border border-gray-300 rounded-lg bg-white text-gray-800 font-medium focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
+                            >
+                                <option value="none">Sin redondeo (2 decimales exactos: 4,98 → 4,98 · 5,25 → 5,25)</option>
+                                <option value="standard">Redondeo matemático clásico (4,98 → 5 · 5,25 → 5 · 5,50 → 6)</option>
+                                <option value="standard_pass_only">Redondeo solo si llega al 5 (4,98 → 4,98 susp. · 5,25 → 5 · 5,50 → 6)</option>
+                                <option value="ceil">Redondeo siempre al alza / superior (4,98 → 5 · 5,25 → 6)</option>
+                                <option value="floor">Truncar / redondeo a la baja (4,98 → 4 · 5,25 → 5)</option>
+                            </select>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <span className="text-[11px] font-semibold text-gray-500">Ejemplos con esta regla:</span>
+                            {exampleSamples.map(sample => {
+                                const converted = applyGradeRounding(sample, moduleRule.roundingMode) ?? sample;
+                                const passed = converted >= 5;
+                                return (
+                                    <span
+                                        key={sample}
+                                        className={`text-[11px] px-2 py-0.5 rounded border font-semibold tabular-nums ${
+                                            passed
+                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                : 'bg-red-50 text-red-700 border-red-200'
+                                        }`}
+                                    >
+                                        {sample.toFixed(2).replace('.', ',')} → {formatRuleGrade(sample, moduleRule.roundingMode).replace('.', ',')}
+                                    </span>
+                                );
+                            })}
+                        </div>
+
+                        <label className="flex items-start gap-2.5 pt-1 cursor-pointer select-none">
+                            <input
+                                type="checkbox"
+                                checked={moduleRule.roundInstruments}
+                                onChange={e => handleRuleChange({ roundInstruments: e.target.checked })}
+                                className="rounded text-purple-600 focus:ring-purple-500 w-4 h-4 mt-0.5"
+                            />
+                            <span className="text-xs text-gray-700">
+                                <b>Aplicar también el redondeo a cada instrumento/apartado</b> antes de calcular la media y comprobar el mínimo.
+                            </span>
+                        </label>
+                    </div>
+
+                    {/* Right: Minimum grade requirement */}
+                    <div className="p-4 bg-gray-50 rounded-lg border border-gray-200 space-y-3">
+                        <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                            <input
+                                type="checkbox"
+                                checked={moduleRule.requireMinGradeToPass}
+                                onChange={e => handleRuleChange({ requireMinGradeToPass: e.target.checked })}
+                                className="rounded text-red-600 focus:ring-red-500 w-4 h-4 mt-0.5"
+                            />
+                            <div>
+                                <span className="text-xs font-bold text-gray-800 uppercase tracking-wider block">
+                                    Exigir nota mínima en todos los apartados obligatorios
+                                </span>
+                                <span className="text-xs text-gray-600 leading-relaxed block mt-0.5">
+                                    Si está activo, aunque la media del trimestre o del módulo supere el 5, si hay algún apartado evaluado por debajo de la nota mínima el trimestre/módulo figurará como <b>suspenso</b> con el aviso del apartado culpable en rojo.
+                                </span>
                             </div>
-                        );
-                    })}
+                        </label>
+
+                        <div className="flex flex-wrap items-center gap-4 pt-1">
+                            <div className="flex items-center gap-2">
+                                <label className="text-xs font-semibold text-gray-700">Nota mínima exigida:</label>
+                                <input
+                                    type="number"
+                                    step="0.1"
+                                    min="1"
+                                    max="10"
+                                    disabled={!moduleRule.requireMinGradeToPass}
+                                    value={moduleRule.minGradeToPass}
+                                    onChange={e => {
+                                        const val = parseFloat(e.target.value);
+                                        if (!isNaN(val)) {
+                                            handleRuleChange({ minGradeToPass: Math.min(10, Math.max(1, val)) });
+                                        }
+                                    }}
+                                    className="w-20 p-1.5 text-sm font-bold text-center border border-gray-300 rounded-md bg-white disabled:bg-gray-100 disabled:text-gray-400"
+                                />
+                            </div>
+                            {moduleRule.requireMinGradeToPass && (
+                                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 px-2.5 py-1 rounded-md">
+                                    <AlertTriangleIcon className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                                    Bloquea aprobados si algún apartado marcado es &lt; {moduleRule.minGradeToPass.toFixed(2)}
+                                </span>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <div className="bg-white rounded-lg shadow-sm overflow-hidden">
+                <div className="overflow-x-auto">
+                    <table className="min-w-full text-sm">
+                        <thead className="bg-gray-50 border-b">
+                            <tr>
+                                <th className="px-4 py-3 text-left font-semibold text-gray-600 w-1/3">Tipo de Instrumento</th>
+                                <th className="px-4 py-3 text-center font-semibold text-gray-600">Valor Total (%)</th>
+                                <th className="px-4 py-3 text-center font-semibold text-gray-600">Nº Actividades</th>
+                                <th className="px-4 py-3 text-center font-semibold text-gray-600">
+                                    Mínimo ({moduleRule.minGradeToPass.toFixed(1)})
+                                </th>
+                                <th className="px-4 py-3 text-center font-semibold text-gray-600">Acciones</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {(Object.values(localInstrumentos) as InstrumentoEvaluacion[]).map((inst) => {
+                                const isExpanded = expandedInstrument === inst.id;
+                                const isReqMin = inst.requiereMinimo !== false;
+                                return (
+                                    <React.Fragment key={inst.id}>
+                                        <tr className="border-t hover:bg-gray-50/70">
+                                            <td className="px-4 py-3 font-medium">
+                                                <button onClick={() => setExpandedInstrument(isExpanded ? null : inst.id)} className="flex items-center gap-2 w-full text-left">
+                                                    {isExpanded ? <ChevronDownIcon className="w-4 h-4"/> : <ChevronRightIcon className="w-4 h-4"/>}
+                                                    <span>{inst.nombre}</span>
+                                                </button>
+                                            </td>
+                                            <td className="px-4 py-3 text-center">
+                                                <input 
+                                                    type="number" 
+                                                    value={inst.pesoTotal || ''}
+                                                    onChange={e => handleUpdateInstrumentLocally({ ...inst, pesoTotal: parseInt(e.target.value) || 0 })}
+                                                    className="w-24 mx-auto p-1.5 text-center bg-yellow-50 border rounded-md"
+                                                    min="0" max="100"
+                                                />
+                                            </td>
+                                            <td className="px-4 py-3 text-center font-medium">{inst.activities.length}</td>
+                                            <td className="px-4 py-3 text-center">
+                                                <label
+                                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold cursor-pointer select-none transition ${
+                                                        !moduleRule.requireMinGradeToPass
+                                                            ? 'bg-gray-50 border-gray-200 text-gray-400'
+                                                            : isReqMin
+                                                            ? 'bg-red-50 border-red-200 text-red-700'
+                                                            : 'bg-gray-50 border-gray-200 text-gray-600'
+                                                    }`}
+                                                    title={moduleRule.requireMinGradeToPass ? 'Indica si este apartado exige alcanzar la nota mínima para poder aprobar' : 'Activa "Exigir nota mínima" arriba para habilitar este requisito'}
+                                                >
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={isReqMin}
+                                                        onChange={e => handleToggleInstrumentMin(inst, e.target.checked)}
+                                                        className="rounded text-red-600 focus:ring-red-500 w-3.5 h-3.5"
+                                                    />
+                                                    <span>{isReqMin ? 'Obligatorio' : 'Compensable'}</span>
+                                                </label>
+                                            </td>
+                                            <td className="px-4 py-3 text-center">
+                                                <div className="flex justify-center items-center space-x-2">
+                                                    <button onClick={() => handleOpenModal(inst)} className="p-2 text-gray-500 hover:text-blue-600 hover:bg-gray-100 rounded-full"><PencilIcon className="w-4 h-4" /></button>
+                                                    <button onClick={() => handleDeleteInstrumento(inst.id)} className="p-2 text-gray-500 hover:text-red-600 hover:bg-gray-100 rounded-full"><TrashIcon className="w-4 h-4" /></button>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                        {isExpanded && (
+                                            <tr>
+                                                <td colSpan={5} className="p-4 bg-gray-50 border-t">
+                                                    <h4 className="font-semibold text-md mb-2 text-gray-700">Desglose de Notas del Instrumento: {inst.nombre}</h4>
+                                                    <GradesMatrix instrument={inst} module={module} />
+                                                </td>
+                                            </tr>
+                                        )}
+                                    </React.Fragment>
+                                );
+                            })}
+                        </tbody>
+                    </table>
                 </div>
                  <div className="bg-gray-100 border-t-2 p-3 flex justify-end items-center font-bold">
                     <span className="mr-4">TOTAL PONDERACIÓN</span>

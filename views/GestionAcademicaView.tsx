@@ -1,31 +1,63 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { Student, CourseModuleGrades, GradeValue, StudentCalculatedGrades, InstrumentoEvaluacion, StudentFemConfig, PcFemSettings } from '../types';
+import { Student, CourseModuleGrades, GradeValue, StudentCalculatedGrades, InstrumentoEvaluacion, StudentFemConfig, PcFemSettings, ExamPeriod, PracticalExamEvaluation } from '../types';
 import { ACADEMIC_EVALUATION_STRUCTURE, COURSE_MODULES } from '../data/constants';
-import { ClipboardListIcon, SaveIcon, ExportIcon, PencilIcon, LockClosedIcon, LockOpenIcon, PrinterIcon, SettingsIcon } from '../components/icons';
+import { ClipboardListIcon, SaveIcon, ExportIcon, PencilIcon, LockClosedIcon, LockOpenIcon, PrinterIcon, SettingsIcon, AlertTriangleIcon } from '../components/icons';
 import { downloadExcel } from '../components/printUtils';
 import { ExportButtons } from '../components/ExportButtons';
 import { useAppContext } from '../context/AppContext';
-import { calculateStudentPeriodAverages, calculateModularGrades, calculateStudentPcGradeComplete } from '../services/gradeCalculator';
+import {
+    DEFAULT_MODULE_GRADING_RULE,
+    PeriodEvaluationResult,
+    applyGradeRounding,
+    evaluateStudentPcPeriods,
+    evaluateModularGrades,
+    evaluateCourseModuleSummary,
+    calculateStudentPcGradeComplete,
+    hasPracticalRubricScores,
+    resolvePracticalExamGrade,
+} from '../services/gradeCalculator';
 import { generateAcademicReportPDF, generateGenericTablePDF } from '../services/reportGenerator';
 import { StudentAvatar, formatStudentFullName } from '../components/StudentAvatar';
+import { ModalNotasExamenesPracticos } from '../components/ModalNotasExamenesPracticos';
+
+const ROUNDING_MODE_SHORT_LABEL: Record<string, string> = {
+    none: 'Sin redondeo (2 decimales)',
+    standard: 'Redondeo matemático clásico',
+    standard_pass_only: 'Redondeo solo si aprueba (>=5)',
+    ceil: 'Redondeo siempre al alza',
+    floor: 'Truncar a la baja',
+};
 
 const EvaluacionInstrumentosTab: React.FC = () => {
     const { 
         students, 
         instrumentGrades, setInstrumentGrades,
+        calculatedStudentGrades,
         optativaInstrumentosEvaluacion,
         proyectoInstrumentosEvaluacion,
         pcInstrumentosEvaluacion,
         teacherData, instituteData,
         addToast,
-        isStudentConvalidated
+        isStudentConvalidated,
+        gradingRules
     } = useAppContext();
 
     const [selectedModule, setSelectedModule] = useState<'pc' | 'optativa' | 'proyecto'>('pc');
+    const activeRule = gradingRules?.[selectedModule] || DEFAULT_MODULE_GRADING_RULE;
     const [localGrades, setLocalGrades] = useState(instrumentGrades);
     const [isDirty, setIsDirty] = useState(false);
     const [unlockedActivityIds, setUnlockedActivityIds] = useState<Set<string>>(new Set());
+
+    const getResolvedActivityFallback = (studentId: string, act: { id: string; trimester: 't1' | 't2' | 't3'; instrumentName: string }) => {
+        if (selectedModule !== 'pc') return null;
+        const nameLower = (act.instrumentName || '').toLowerCase();
+        const calc = calculatedStudentGrades[studentId];
+        if (!calc) return null;
+        if (nameLower.includes('servicio')) return calc.serviceAverages[act.trimester] ?? null;
+        if (nameLower.includes('práctico') || nameLower.includes('practico')) return calc.practicalExams[act.trimester] ?? null;
+        return null;
+    };
 
     const handleExport = (format: 'pdf' | 'excel') => {
         const headers = [['Alumno', ...activities.map(act => act.name)]];
@@ -33,13 +65,14 @@ const EvaluacionInstrumentosTab: React.FC = () => {
             `${student.apellido1} ${student.apellido2}, ${student.nombre}`,
             ...activities.map(act => {
                 const g = localGrades[student.id]?.[act.id];
-                const val = typeof g === 'object' && g !== null && 'normal' in g ? g.normal : (typeof g === 'number' ? g : null);
+                const directVal = typeof g === 'object' && g !== null && 'normal' in g ? g.normal : (typeof g === 'number' ? g : null);
+                const val = directVal ?? getResolvedActivityFallback(student.id, act);
                 return val ?? '-';
             })
         ]);
         
         if (format === 'pdf') {
-            generateGenericTablePDF(`Evaluación por Instrumentos - ${selectedModule.toUpperCase()}`, [headers[0]], rows, teacherData, instituteData);
+            generateGenericTablePDF(`Evaluación por Instrumentos - ${selectedModule.toUpperCase()}`, [headers[0]], rows, teacherData, instituteData, selectedModule);
         } else {
             downloadExcel(`Evaluación por Instrumentos - ${selectedModule.toUpperCase()}`, headers, [rows]);
         }
@@ -107,7 +140,7 @@ const EvaluacionInstrumentosTab: React.FC = () => {
             ? optativaInstrumentosEvaluacion
             : proyectoInstrumentosEvaluacion;
         const acts = Object.values(instruments as Record<string, InstrumentoEvaluacion>).flatMap(inst => 
-            inst.activities.map(act => ({ ...act, instrumentName: inst.nombre }))
+            inst.activities.map(act => ({ ...act, instrumentName: inst.nombre, requiresMin: inst.requiereMinimo !== false }))
         );
         acts.sort((a,b) => {
             if (a.trimester < b.trimester) return -1;
@@ -194,21 +227,47 @@ const EvaluacionInstrumentosTab: React.FC = () => {
                                             <span className="truncate">{formatStudentFullName(student)}</span>
                                         </div>
                                     </td>
-                                    {activities.map(act => (
-                                        <td key={act.id} className="border">
+                                    {activities.map(act => {
+                                        const rawEntry = localGrades[student.id]?.[act.id];
+                                        const directVal = typeof rawEntry === 'object' && rawEntry !== null && 'normal' in rawEntry
+                                            ? rawEntry.normal
+                                            : (typeof rawEntry === 'number' ? rawEntry : null);
+                                        const fallbackVal = (directVal === undefined || directVal === null)
+                                            ? getResolvedActivityFallback(student.id, act)
+                                            : null;
+                                        const rawNumeric = directVal ?? fallbackVal;
+                                        const effectiveNumeric = rawNumeric !== null && rawNumeric !== undefined
+                                            ? (activeRule.roundInstruments ? applyGradeRounding(rawNumeric, activeRule.roundingMode)! : rawNumeric)
+                                            : null;
+                                        const isFailingMin = Boolean(
+                                            activeRule.requireMinGradeToPass &&
+                                            act.requiresMin &&
+                                            effectiveNumeric !== null &&
+                                            effectiveNumeric < activeRule.minGradeToPass
+                                        );
+                                        return (
+                                        <td key={act.id} className={`border ${isFailingMin ? 'bg-red-50' : ''}`}>
                                             <input
                                                 type="number"
                                                 step="0.1"
                                                 min="0" max="10"
-                                                value={localGrades[student.id]?.[act.id] ?? ''}
+                                                value={directVal ?? ''}
+                                                placeholder={fallbackVal !== null ? fallbackVal.toFixed(2) : '-'}
+                                                title={
+                                                    isFailingMin
+                                                        ? `Suspenso por debajo del mínimo exigido (${activeRule.minGradeToPass.toFixed(2)})`
+                                                        : fallbackVal !== null
+                                                            ? `Nota sincronizada: ${fallbackVal.toFixed(2)} (puedes sobrescribirla aquí)`
+                                                            : undefined
+                                                }
                                                 onChange={e => handleGradeChange(student.id, act.id, e.target.value)}
                                                 onPaste={e => {
                                                     handlePasteColumn(e, index, act.id);
                                                 }}
-                                                className="w-20 p-1.5 text-center bg-transparent focus:bg-yellow-100 outline-none"
+                                                className={`w-20 p-1.5 text-center bg-transparent focus:bg-yellow-100 outline-none ${isFailingMin ? 'text-red-700 font-bold placeholder:text-red-600' : 'placeholder:text-sky-700 placeholder:font-semibold'}`}
                                             />
                                         </td>
-                                    ))}
+                                    )})}
                                 </tr>
                             ))}
                         </tbody>
@@ -233,12 +292,37 @@ const GestionAcademicaView: React.FC = () => {
         courseGrades, setCourseGrades, 
         calculatedStudentGrades, 
         instrumentGrades, setInstrumentGrades,
+        practicalExamEvaluations, setPracticalExamEvaluations,
         optativaInstrumentosEvaluacion,
         proyectoInstrumentosEvaluacion,
         pcInstrumentosEvaluacion,
+        proyectoGroups,
+        proyectoEvaluations,
+        gradingRules,
         teacherData, instituteData, addToast,
         isStudentConvalidated
     } = useAppContext();
+
+    const pcRule = gradingRules?.pc || DEFAULT_MODULE_GRADING_RULE;
+    const optativaRule = gradingRules?.optativa || DEFAULT_MODULE_GRADING_RULE;
+    const proyectoRule = gradingRules?.proyecto || DEFAULT_MODULE_GRADING_RULE;
+
+    const isPcInstRequired = (instrumentKey: string): boolean => {
+        const list = Object.values(pcInstrumentosEvaluacion || {}) as InstrumentoEvaluacion[];
+        if (instrumentKey === 'examen1' || instrumentKey === 'examen2' || instrumentKey === 'examenRec') {
+            const inst = list.find(i => i.nombre?.toLowerCase() === 'examen' || i.id?.toLowerCase() === 'examen');
+            return inst ? inst.requiereMinimo !== false : true;
+        }
+        if (instrumentKey === 'servicios') {
+            const inst = list.find(i => i.nombre?.toLowerCase().includes('servicio'));
+            return inst ? inst.requiereMinimo !== false : true;
+        }
+        const inst = list.find(i => {
+            const n = i.nombre?.toLowerCase() || '';
+            return n.includes('práctico') || n.includes('practico');
+        });
+        return inst ? inst.requiereMinimo !== false : true;
+    };
 
     const activePcStudents = useMemo(() => {
         return students.filter(s => !isStudentConvalidated(s.id, 'pc'));
@@ -251,9 +335,13 @@ const GestionAcademicaView: React.FC = () => {
             };
 
             activePcStudents.forEach(student => {
-                const averages = finalGradesAndAverages.studentGrades[student.id]?.averages || {};
-                const calc = calculatedStudentGrades[student.id];
-                const instGrades = instrumentGrades[student.id] || {};
+                const gradeEntry = finalGradesAndAverages.studentGrades[student.id];
+                const averages = { ...(gradeEntry?.averages || {}) };
+                const periodEvals = gradeEntry?.periodEvals || {};
+                const calc = localCalculatedStudentGrades[student.id];
+                const instGrades = localInstrumentGrades[student.id] || {};
+                const complete = calculateStudentPcGradeComplete(averages, localFemConfigs[student.id], localPcFemSettings, pcRule, periodEvals);
+                averages.final = complete.finalGrade;
 
                 // Find Exam activities for calculations
                 const examInstrument = (Object.values(pcInstrumentosEvaluacion) as InstrumentoEvaluacion[]).find((inst: InstrumentoEvaluacion) => 
@@ -261,6 +349,9 @@ const GestionAcademicaView: React.FC = () => {
                 );
                 
                 const getExamGrade = (period: string, index: number) => {
+                    const manualKey = index === 0 ? 'examen1' : 'examen2';
+                    const manualVal = localAcademicGrades[student.id]?.[period]?.manualGrades?.[manualKey];
+                    if (manualVal !== undefined && manualVal !== null) return manualVal;
                     if (!examInstrument) return null;
                     const activitiesInPeriod = (examInstrument.activities || []).filter(a => a.trimester === period);
                     const activity = activitiesInPeriod[index];
@@ -271,6 +362,11 @@ const GestionAcademicaView: React.FC = () => {
 
                 gradingsMap.studentGrades[student.id] = {
                     averages,
+                    t1_status: periodEvals.t1?.statusText || '-',
+                    t2_status: periodEvals.t2?.statusText || '-',
+                    rec_status: periodEvals.rec?.statusText || '-',
+                    final_status: complete.statusText || '-',
+                    final_passed: complete.finalGrade !== null ? (complete.finalGrade >= 5 && !complete.blockedByMinGrade) : null,
                     // T1
                     t1_ex1: getExamGrade('t1', 0),
                     t1_ex2: getExamGrade('t1', 1),
@@ -290,22 +386,75 @@ const GestionAcademicaView: React.FC = () => {
             if (format === 'pdf') {
                 generateAcademicReportPDF(sortedStudents, gradingsMap, teacherData, instituteData);
             } else {
-                const headers = [['Alumno', '1º T1_Ex1', '1º T1_Ex2', '1º Serv', '1º Prac', '1º MEDIA', '2º T1_Ex1', '2º T1_Ex2', '2º Serv', '2º Prac', '2º MEDIA', 'Rec Ex', 'Rec Prac', 'FINAL']];
+                const headers = [[
+                    'Alumno',
+                    '1º Ex1', '1º Ex2', '1º Serv', '1º Prac', '1º MEDIA', '1º Estado',
+                    '2º Ex1', '2º Ex2', '2º Serv', '2º Prac', '2º MEDIA', '2º Estado',
+                    'Rec Ex', 'Rec Prac', 'Rec MEDIA', 'Rec Estado',
+                    'FINAL', 'Estado Final'
+                ]];
                 const body = sortedStudents.map(student => {
                     const g = gradingsMap.studentGrades[student.id];
                     return [
                         `${student.apellido1} ${student.apellido2}, ${student.nombre}`,
-                        g.t1_ex1, g.t1_ex2, g.t1_serv, g.t1_prac, g.averages.t1,
-                        g.t2_ex1, g.t2_ex2, g.t2_serv, g.t2_prac, g.averages.t2,
-                        g.rec_ex, g.rec_prac, g.averages.final
+                        g.t1_ex1, g.t1_ex2, g.t1_serv, g.t1_prac, g.averages.t1, g.t1_status,
+                        g.t2_ex1, g.t2_ex2, g.t2_serv, g.t2_prac, g.averages.t2, g.t2_status,
+                        g.rec_ex, g.rec_prac, g.averages.rec, g.rec_status,
+                        g.averages.final, g.final_status
                     ];
                 });
                 downloadExcel('Gestión Académica - Principal', headers, [body]);
             }
-        } else if (activeTab === 'instrumentos') {
-            // EvaluacionInstrumentosTab already handles its own export
-        } else {
-             addToast('Exportación para "Otros Módulos" aún no implementada.', 'info');
+        } else if (activeTab === 'otros') {
+            const headers = [
+                'Alumno',
+                ...COURSE_MODULES.flatMap(m => [`${m.name} (Final)`, `${m.name} (Estado)`])
+            ];
+            const rows = students.map(student => {
+                const studentCourseGrades = localCourseGrades[student.id] || {};
+                const row: (string | number)[] = [`${student.apellido1} ${student.apellido2}, ${student.nombre}`];
+                COURSE_MODULES.forEach(module => {
+                    const isConvalidated = studentCourseGrades[module.name]?.isConvalidated;
+                    if (isConvalidated) {
+                        row.push('CONVAL.', 'Convalidada');
+                        return;
+                    }
+                    const recVal = studentCourseGrades[module.name]?.rec ?? null;
+                    if (module.name === 'Optativa' || module.name === 'Proyecto') {
+                        const modRule = module.name === 'Optativa' ? optativaRule : proyectoRule;
+                        const modEval = evaluateModularGrades(
+                            student.id,
+                            localInstrumentGrades,
+                            module.name === 'Optativa' ? optativaInstrumentosEvaluacion : proyectoInstrumentosEvaluacion,
+                            localCalculatedStudentGrades[student.id],
+                            modRule,
+                            module.name === 'Proyecto' ? { proyectoGroups, proyectoEvaluations, courseGrades: localCourseGrades } : undefined
+                        );
+                        if (recVal !== null && !isNaN(recVal)) {
+                            const f = applyGradeRounding(recVal, modRule.roundingMode);
+                            row.push(f !== null ? f.toFixed(2) : '-', f !== null && f >= 5 ? 'Aprobado (Rec.)' : 'Suspenso');
+                        } else {
+                            row.push(modEval.final !== null ? modEval.final.toFixed(2) : '-', modEval.periods.final.statusText || '-');
+                        }
+                    } else {
+                        const stored = studentCourseGrades[module.name] || {};
+                        const summary = evaluateCourseModuleSummary(
+                            stored.t1 ?? null,
+                            stored.t2 ?? null,
+                            module.trimesters === 3 ? (stored.t3 ?? null) : null,
+                            recVal,
+                            DEFAULT_MODULE_GRADING_RULE
+                        );
+                        row.push(summary.roundedAverage !== null ? summary.roundedAverage.toFixed(2) : '-', summary.statusText || '-');
+                    }
+                });
+                return row;
+            });
+            if (format === 'pdf') {
+                generateGenericTablePDF('Gestión Académica - Otros Módulos', [headers], rows, teacherData, instituteData, 'institucional');
+            } else {
+                downloadExcel('Gestión Académica - Otros Módulos', [headers], [rows]);
+            }
         }
     };
     
@@ -371,6 +520,8 @@ const GestionAcademicaView: React.FC = () => {
     const [localAcademicGrades, setLocalAcademicGrades] = useState(academicGrades);
     const [localCourseGrades, setLocalCourseGrades] = useState(courseGrades);
     const [localInstrumentGrades, setLocalInstrumentGrades] = useState(instrumentGrades);
+    const [localPracticalEvaluations, setLocalPracticalEvaluations] = useState<PracticalExamEvaluation[]>(practicalExamEvaluations);
+    const [isPracticalModalOpen, setIsPracticalModalOpen] = useState(false);
     const [isDirty, setIsDirty] = useState(false);
     
     const sortedStudents = useMemo(() => [...activePcStudents].sort((a, b) => (a.apellido1 || '').localeCompare(b.apellido1 || '')), [activePcStudents]);
@@ -381,8 +532,26 @@ const GestionAcademicaView: React.FC = () => {
         setLocalFemConfigs(JSON.parse(JSON.stringify(femConfigs)));
         setLocalPcFemSettings(JSON.parse(JSON.stringify(pcFemSettings)));
         setLocalInstrumentGrades(JSON.parse(JSON.stringify(instrumentGrades)));
+        setLocalPracticalEvaluations(JSON.parse(JSON.stringify(practicalExamEvaluations)));
         setIsDirty(false);
-    }, [academicGrades, courseGrades, femConfigs, pcFemSettings, instrumentGrades]);
+    }, [academicGrades, courseGrades, femConfigs, pcFemSettings, instrumentGrades, practicalExamEvaluations]);
+
+    const localCalculatedStudentGrades = useMemo(() => {
+        const map: Record<string, StudentCalculatedGrades> = {};
+        students.forEach(student => {
+            const base = calculatedStudentGrades[student.id];
+            map[student.id] = {
+                serviceAverages: base?.serviceAverages || { t1: null, t2: null, t3: null },
+                practicalExams: {
+                    t1: resolvePracticalExamGrade(student.id, 't1', localPracticalEvaluations, localInstrumentGrades, pcInstrumentosEvaluacion, localAcademicGrades[student.id]),
+                    t2: resolvePracticalExamGrade(student.id, 't2', localPracticalEvaluations, localInstrumentGrades, pcInstrumentosEvaluacion, localAcademicGrades[student.id]),
+                    t3: resolvePracticalExamGrade(student.id, 't3', localPracticalEvaluations, localInstrumentGrades, pcInstrumentosEvaluacion, localAcademicGrades[student.id]),
+                    rec: resolvePracticalExamGrade(student.id, 'rec', localPracticalEvaluations, localInstrumentGrades, pcInstrumentosEvaluacion, localAcademicGrades[student.id]),
+                },
+            };
+        });
+        return map;
+    }, [students, calculatedStudentGrades, localPracticalEvaluations, localInstrumentGrades, pcInstrumentosEvaluacion, localAcademicGrades]);
 
     const finalGradesAndAverages = useMemo(() => {
         const studentGroups = activePcStudents.reduce((acc, student) => {
@@ -403,21 +572,25 @@ const GestionAcademicaView: React.FC = () => {
             allStudentGroups[groupName].sort((a,b) => (a.apellido1 || '').localeCompare(b.apellido1 || ''));
         });
 
-        const studentGrades: Record<string, { averages: Record<string, number | null> }> = {};
+        const studentGrades: Record<string, { averages: Record<string, number | null>; periodEvals: Record<string, PeriodEvaluationResult> }> = {};
         students.forEach(student => {
-            studentGrades[student.id] = {
-                averages: calculateStudentPeriodAverages(
-                    localAcademicGrades[student.id],
-                    calculatedStudentGrades[student.id],
-                    student.id,
-                    localInstrumentGrades,
-                    pcInstrumentosEvaluacion
-                )
-            };
+            const periodEvals = evaluateStudentPcPeriods(
+                localAcademicGrades[student.id],
+                localCalculatedStudentGrades[student.id],
+                student.id,
+                localInstrumentGrades,
+                pcInstrumentosEvaluacion,
+                pcRule
+            );
+            const averages: Record<string, number | null> = {};
+            Object.keys(periodEvals).forEach(k => {
+                averages[k] = periodEvals[k].roundedAverage;
+            });
+            studentGrades[student.id] = { averages, periodEvals };
         });
         
         return { studentGroups, allStudentGroups, studentGrades };
-    }, [students, activePcStudents, localAcademicGrades, calculatedStudentGrades, localInstrumentGrades, pcInstrumentosEvaluacion]);
+    }, [students, activePcStudents, localAcademicGrades, localCalculatedStudentGrades, localInstrumentGrades, pcInstrumentosEvaluacion, pcRule]);
 
     const getManualGradeDisplay = (studentId: string, periodKey: string, instrumentKey: string): string | number => {
         const manualVal = localAcademicGrades[studentId]?.[periodKey]?.manualGrades?.[instrumentKey];
@@ -482,6 +655,96 @@ const GestionAcademicaView: React.FC = () => {
         setIsDirty(true);
     };
 
+    const getPracticalExamPeriodFromKey = (instrumentKey: string): ExamPeriod | null => {
+        const map: Record<string, ExamPeriod> = {
+            exPracticoT1: 't1',
+            exPracticoT2: 't2',
+            exPracticoT3: 't3',
+            exPracticoRec: 'rec',
+        };
+        return map[instrumentKey] || null;
+    };
+
+    const handlePracticalGradeChange = (studentId: string, period: ExamPeriod, instrumentKey: string, value: string) => {
+        const cleaned = value.replace(',', '.');
+        const numericValue = cleaned === '' ? null : parseFloat(cleaned);
+        if (cleaned !== '' && (isNaN(numericValue as number) || (numericValue as number) < 0 || (numericValue as number) > 10)) return;
+
+        setLocalPracticalEvaluations(prev => {
+            const next = [...prev];
+            const evalId = `${studentId}-${period}`;
+            const idx = next.findIndex(e => (e.studentId === studentId && e.examPeriod === period) || e.id === evalId);
+            const existing = idx > -1 ? next[idx] : undefined;
+
+            if (numericValue === null) {
+                if (idx > -1 && existing) {
+                    if (hasPracticalRubricScores(existing)) {
+                        next[idx] = { ...existing, finalScore: undefined, totalPoints100: undefined, isDirectEntry: false };
+                    } else {
+                        next.splice(idx, 1);
+                    }
+                }
+                return next;
+            }
+
+            const rounded = parseFloat(numericValue.toFixed(2));
+            const total100 = parseFloat((rounded * 10).toFixed(1));
+            if (idx > -1 && existing) {
+                next[idx] = { ...existing, finalScore: rounded, totalPoints100: total100, isDirectEntry: true };
+            } else {
+                next.push({
+                    id: evalId,
+                    studentId,
+                    examPeriod: period,
+                    scores: {},
+                    finalScore: rounded,
+                    totalPoints100: total100,
+                    isDirectEntry: true,
+                });
+            }
+            return next;
+        });
+
+        // Clear any legacy fallback value when blanking out a practical exam cell
+        if (numericValue === null) {
+            setLocalAcademicGrades(prev => {
+                if (!prev[studentId]?.[period]?.manualGrades?.[instrumentKey]) return prev;
+                const next = JSON.parse(JSON.stringify(prev));
+                next[studentId][period].manualGrades[instrumentKey] = null;
+                return next;
+            });
+
+            const instIdsToClear = new Set<string>(
+                period === 't1' ? ['act_ep1', 'act-7'] :
+                period === 't2' ? ['act_ep2', 'act-14'] :
+                period === 't3' ? ['act_ep3'] : []
+            );
+            (Object.values(pcInstrumentosEvaluacion) as InstrumentoEvaluacion[]).forEach(inst => {
+                const name = (inst.nombre || '').toLowerCase();
+                if (name.includes('práctico') || name.includes('practico')) {
+                    (inst.activities || []).forEach(act => {
+                        if (act.trimester === period) instIdsToClear.add(act.id);
+                    });
+                }
+            });
+            setLocalInstrumentGrades(prev => {
+                const studentMap = prev[studentId];
+                if (!studentMap) return prev;
+                let changed = false;
+                const nextStudentMap = { ...studentMap };
+                instIdsToClear.forEach(actId => {
+                    if (nextStudentMap[actId] !== undefined && nextStudentMap[actId] !== null) {
+                        nextStudentMap[actId] = null;
+                        changed = true;
+                    }
+                });
+                return changed ? { ...prev, [studentId]: nextStudentMap } : prev;
+            });
+        }
+
+        setIsDirty(true);
+    };
+
     const handleCourseGradeChange = (studentId: string, moduleName: string, period: keyof CourseModuleGrades, value: string) => {
         const numericValue = value === '' ? null : parseFloat(value);
          if (value !== '' && (isNaN(numericValue) || numericValue < 0 || numericValue > 10)) return;
@@ -524,8 +787,9 @@ const GestionAcademicaView: React.FC = () => {
             setFemConfigs(localFemConfigs);
             setPcFemSettings(localPcFemSettings);
             setInstrumentGrades(localInstrumentGrades);
+            setPracticalExamEvaluations(localPracticalEvaluations);
             setIsDirty(false);
-            addToast('Calificaciones, exámenes teóricos, ponderaciones y configuración de prácticas guardadas con éxito.', 'success');
+            addToast('Calificaciones, exámenes teóricos, prácticos, ponderaciones y configuración de prácticas guardadas con éxito.', 'success');
         }
     };
 
@@ -549,14 +813,25 @@ const GestionAcademicaView: React.FC = () => {
                 <p className="text-gray-500 mt-1">Introduce y visualiza todas las calificaciones del curso.</p>
             </div>
             {(activeTab === 'principal' || activeTab === 'otros' || activeTab === 'fem') && (
-                <div className="flex items-center space-x-2">
+                <div className="flex flex-wrap items-center gap-2">
                     {activeTab === 'principal' && (
-                        <button 
-                            onClick={() => setShowWeightsModal(true)} 
-                            className="flex items-center px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-semibold text-xs transition mr-2"
-                        >
-                            <SettingsIcon className="w-4 h-4 mr-1 inline-block" /> Ponderación PC/FEM
-                        </button>
+                        <>
+                            <button 
+                                type="button"
+                                onClick={() => setIsPracticalModalOpen(true)} 
+                                className="flex items-center px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs transition shadow-xs"
+                                title="Introducir, pegar desde Excel o mover notas de exámenes prácticos"
+                            >
+                                <PencilIcon className="w-4 h-4 mr-1.5 inline-block" /> Notas Ex. Prácticos
+                            </button>
+                            <button 
+                                type="button"
+                                onClick={() => setShowWeightsModal(true)} 
+                                className="flex items-center px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-semibold text-xs transition"
+                            >
+                                <SettingsIcon className="w-4 h-4 mr-1 inline-block" /> Ponderación PC/FEM
+                            </button>
+                        </>
                     )}
                     {activeTab !== 'fem' && (
                         <ExportButtons onExportPdf={() => handleExport('pdf')} onExportExcel={() => handleExport('excel')} />
@@ -579,116 +854,274 @@ const GestionAcademicaView: React.FC = () => {
 
         <div className="bg-white shadow-md rounded-lg overflow-hidden">
         {activeTab === 'principal' && (
-            <div className="max-h-[75vh] overflow-y-auto overflow-x-auto relative">
-                <table className="min-w-full text-xs text-center border-collapse">
-                    <thead className="bg-gray-100 sticky top-0 z-20 shadow-sm">
-                        <tr>
-                            <th className="p-2 border font-semibold text-gray-600 min-w-[220px] text-left sticky left-0 z-30 bg-gray-100 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]" rowSpan={2}>Alumno</th>
-                            {ACADEMIC_EVALUATION_STRUCTURE.periods.map(period => (<th key={period.key} className="p-2 border font-semibold text-gray-600 bg-gray-100" colSpan={period.instruments.length + 1}>{period.name}</th>))}
-                            <th className="p-2 border font-semibold text-gray-600 bg-amber-50" rowSpan={2}>Media PC (Teo/Prac)</th>
-                            <th className="p-2 border font-semibold text-gray-600 bg-stone-50" rowSpan={2}>+ Prácticas (FEM)</th>
-                            <th className="p-2 border font-bold text-gray-800 bg-emerald-100" rowSpan={2}>NOTA FINAL MÓDULO</th>
-                        </tr>
-                        <tr>
-                            {ACADEMIC_EVALUATION_STRUCTURE.periods.flatMap(period => [
-                                ...period.instruments.map(instrument => (<th key={`${period.key}-${instrument.key}`} className={`p-2 border font-semibold text-gray-500 text-[10px] bg-gray-100`}>{instrument.name} ({instrument.weight * 100}%)</th>)),
-                                <th key={`${period.key}-avg`} className="p-2 border font-bold text-gray-700 bg-gray-200">MEDIA</th>
-                            ])}
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {Object.entries(finalGradesAndAverages.studentGroups).map(([groupName, studentsInGroup]: [string, Student[]]) => (
-                            <React.Fragment key={groupName}>
-                                <tr><td colSpan={100} className="bg-gray-200 font-bold p-1 text-left pl-4 sticky top-[68px] z-10">{groupName}</td></tr>
-                                {studentsInGroup.map((student, index) => (
-                                <tr key={student.id} className={`group hover:bg-orange-100 ${index % 2 !== 0 ? 'bg-gray-50' : 'bg-white'}`}>
-                                        <td className={`p-1.5 border text-left font-semibold text-gray-800 min-w-[220px] sticky left-0 z-10 group-hover:bg-orange-100 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] ${index % 2 !== 0 ? 'bg-gray-50' : 'bg-white'}`}>
-                                            <div className="flex items-center gap-2">
-                                                <StudentAvatar student={student} size="xs" />
-                                                <span className="truncate">{formatStudentFullName(student)}</span>
-                                            </div>
-                                        </td>
-                                        {ACADEMIC_EVALUATION_STRUCTURE.periods.flatMap(period => {
-                                            const studentAverage = finalGradesAndAverages.studentGrades[student.id].averages[period.key];
-                                            return [
-                                                ...period.instruments.map(instrument => {
-                                                    let calculatedGrade: number | null = null;
-                                                    if (instrument.type === 'calculated') {
-                                                        if (instrument.key === 'servicios') {
-                                                            const periodKey = period.key as 't1' | 't2' | 't3';
-                                                            calculatedGrade = calculatedStudentGrades[student.id]?.serviceAverages[periodKey] ?? null;
-                                                        } else {
-                                                            const examKeyMap: Record<string, keyof StudentCalculatedGrades['practicalExams']> = {
-                                                                'exPracticoT1': 't1',
-                                                                'exPracticoT2': 't2',
-                                                                'exPracticoT3': 't3',
-                                                                'exPracticoRec': 'rec',
-                                                            };
-                                                            const examKey = examKeyMap[instrument.key];
-                                                            if (examKey) {
-                                                                calculatedGrade = calculatedStudentGrades[student.id]?.practicalExams[examKey] ?? null;
+            <>
+                {(pcRule.roundingMode !== 'none' || pcRule.requireMinGradeToPass) && (
+                    <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-3">
+                            <span className="font-bold inline-flex items-center gap-1.5">
+                                <AlertTriangleIcon className="w-4 h-4 text-amber-700" />
+                                Reglas activas en PC:
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-white border border-amber-200 font-medium">
+                                Redondeo: {ROUNDING_MODE_SHORT_LABEL[pcRule.roundingMode] || pcRule.roundingMode}
+                                {pcRule.roundInstruments ? ' (también por apartado)' : ' (solo medias)'}
+                            </span>
+                            {pcRule.requireMinGradeToPass && (
+                                <span className="px-2 py-0.5 rounded bg-red-50 border border-red-200 text-red-700 font-semibold">
+                                    Mínimo exigido por apartado: {pcRule.minGradeToPass.toFixed(2)}
+                                </span>
+                            )}
+                        </div>
+                        <span className="text-[11px] text-amber-800">Editable en Instrumentos</span>
+                    </div>
+                )}
+                <div className="max-h-[75vh] overflow-y-auto overflow-x-auto relative">
+                    <table className="min-w-full text-xs text-center border-collapse">
+                        <thead className="bg-gray-100 sticky top-0 z-20 shadow-sm">
+                            <tr>
+                                <th className="p-2 border font-semibold text-gray-600 min-w-[220px] text-left sticky left-0 z-30 bg-gray-100 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]" rowSpan={2}>Alumno</th>
+                                {ACADEMIC_EVALUATION_STRUCTURE.periods.map(period => (
+                                    <th key={period.key} className="p-2 border font-semibold text-gray-600 bg-gray-100" colSpan={period.instruments.length + 2}>
+                                        {period.name}
+                                    </th>
+                                ))}
+                                <th className="p-2 border font-semibold text-gray-600 bg-amber-50" rowSpan={2}>Media PC (Teo/Prac)</th>
+                                <th className="p-2 border font-semibold text-gray-600 bg-stone-50" rowSpan={2}>+ Prácticas (FEM)</th>
+                                <th className="p-2 border font-bold text-gray-800 bg-emerald-100" rowSpan={2}>NOTA FINAL MÓDULO</th>
+                                <th className="p-2 border font-bold text-gray-800 bg-emerald-100 min-w-[165px]" rowSpan={2}>Estado Final</th>
+                            </tr>
+                            <tr>
+                                {ACADEMIC_EVALUATION_STRUCTURE.periods.flatMap(period => [
+                                    ...period.instruments.map(instrument => (<th key={`${period.key}-${instrument.key}`} className={`p-2 border font-semibold text-gray-500 text-[10px] bg-gray-100`}>{instrument.name} ({instrument.weight * 100}%)</th>)),
+                                    <th key={`${period.key}-avg`} className="p-2 border font-bold text-gray-700 bg-gray-200">MEDIA</th>,
+                                    <th key={`${period.key}-status`} className="p-2 border font-bold text-gray-700 bg-gray-200 min-w-[130px]">Estado</th>
+                                ])}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {Object.entries(finalGradesAndAverages.studentGroups).map(([groupName, studentsInGroup]: [string, Student[]]) => (
+                                <React.Fragment key={groupName}>
+                                    <tr><td colSpan={100} className="bg-gray-200 font-bold p-1 text-left pl-4 sticky top-[68px] z-10">{groupName}</td></tr>
+                                    {studentsInGroup.map((student, index) => {
+                                    const studentGradeEntry = finalGradesAndAverages.studentGrades[student.id];
+                                    const studentAverageMap = studentGradeEntry.averages;
+                                    const periodEvals = studentGradeEntry.periodEvals;
+                                    const femConfig = localFemConfigs[student.id];
+                                    const complete = calculateStudentPcGradeComplete(studentAverageMap, femConfig, localPcFemSettings, pcRule, periodEvals);
+                                    const finalIsRed = complete.finalGrade !== null && (complete.finalGrade < 5 || complete.blockedByMinGrade);
+                                    const finalIsGreen = complete.finalGrade !== null && !finalIsRed;
+                                    const rowBgClass = finalIsGreen
+                                        ? 'bg-emerald-50/85 hover:bg-emerald-100/80'
+                                        : finalIsRed
+                                            ? 'bg-red-50/85 hover:bg-red-100/80'
+                                            : index % 2 !== 0
+                                                ? 'bg-gray-50 hover:bg-orange-50'
+                                                : 'bg-white hover:bg-orange-50';
+                                    const stickyBgClass = finalIsGreen
+                                        ? 'bg-emerald-50 group-hover:bg-emerald-100 border-l-4 border-l-emerald-500'
+                                        : finalIsRed
+                                            ? 'bg-red-50 group-hover:bg-red-100 border-l-4 border-l-red-500'
+                                            : index % 2 !== 0
+                                                ? 'bg-gray-50 group-hover:bg-orange-50'
+                                                : 'bg-white group-hover:bg-orange-50';
+
+                                    return (
+                                    <tr key={student.id} className={`group transition-colors ${rowBgClass}`}>
+                                            <td className={`p-1.5 border text-left font-semibold text-gray-800 min-w-[220px] sticky left-0 z-10 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] ${stickyBgClass}`}>
+                                                <div className="flex items-center gap-2">
+                                                    <StudentAvatar student={student} size="xs" />
+                                                    <span className="truncate">{formatStudentFullName(student)}</span>
+                                                </div>
+                                            </td>
+                                            {ACADEMIC_EVALUATION_STRUCTURE.periods.flatMap(period => {
+                                                const periodEval = periodEvals[period.key];
+                                                const studentAverage = periodEval?.roundedAverage ?? null;
+                                                const avgIsRed = studentAverage !== null && !periodEval?.isPassed;
+
+                                                return [
+                                                    ...period.instruments.map(instrument => {
+                                                        const practicalPeriod = getPracticalExamPeriodFromKey(instrument.key);
+                                                        let calculatedGrade: number | null = null;
+                                                        let practicalSourceEval: PracticalExamEvaluation | undefined;
+                                                        if (instrument.type === 'calculated') {
+                                                            if (instrument.key === 'servicios') {
+                                                                const periodKey = period.key as 't1' | 't2' | 't3';
+                                                                calculatedGrade = localCalculatedStudentGrades[student.id]?.serviceAverages[periodKey] ?? null;
+                                                            } else if (practicalPeriod) {
+                                                                calculatedGrade = localCalculatedStudentGrades[student.id]?.practicalExams[practicalPeriod] ?? null;
+                                                                practicalSourceEval = localPracticalEvaluations.find(
+                                                                    e => e.studentId === student.id && e.examPeriod === practicalPeriod
+                                                                );
                                                             }
                                                         }
-                                                    }
-                                                    return (
-                                                    <td key={`${period.key}-${instrument.key}`} className={`border ${instrument.type === 'calculated' ? 'bg-sky-50' : 'bg-amber-50/20'}`}>
-                                                    {instrument.type === 'manual' ? (
-                                                        <input 
-                                                            type="number" 
-                                                            step="0.1" 
-                                                            min="0" 
-                                                            max="10" 
-                                                            value={getManualGradeDisplay(student.id, period.key, instrument.key)} 
-                                                            onChange={e => handleManualGradeChange(student.id, period.key, instrument.key, e.target.value)} 
-                                                            placeholder="-"
-                                                            title={`Nota de ${instrument.name} (${period.name}). Haz clic para escribir.`}
-                                                            className="w-16 p-1.5 text-center bg-transparent focus:bg-yellow-100 hover:bg-white border border-transparent focus:border-blue-400 hover:border-gray-300 rounded outline-none transition font-medium text-xs"
-                                                        />
-                                                    ) : (<span className="p-1.5 block">{calculatedGrade !== null ? calculatedGrade.toFixed(2) : '-'}</span>)}
-                                                    </td>
-                                                )}),
-                                                <td key={`${period.key}-avg`} className={`p-1.5 border font-bold ${studentAverage !== null && studentAverage < 5 ? 'text-red-600' : 'text-black'} bg-stone-100`}>{studentAverage?.toFixed(2) ?? '-'}</td>
-                                            ]
-                                        })}
-                                        {(() => {
-                                            const studentAverageMap = finalGradesAndAverages.studentGrades[student.id].averages;
-                                            const femConfig = localFemConfigs[student.id];
-                                            const complete = calculateStudentPcGradeComplete(studentAverageMap, femConfig, localPcFemSettings);
-                                            
-                                            return (
-                                                <>
-                                                    {/* Media PC (Teo/Prac) before FEM */}
-                                                    <td className={`p-1.5 border font-semibold bg-amber-50/50 ${complete.isFailedAcademic ? 'text-red-600' : 'text-gray-800'}`}>
-                                                        {complete.academicGrade !== null ? complete.academicGrade.toFixed(2) : '-'}
-                                                    </td>
 
-                                                    {/* + Prácticas (FEM) Status */}
-                                                    <td className="p-1 border text-center whitespace-nowrap bg-stone-50">
-                                                        <button 
-                                                            type="button"
-                                                            onClick={() => setActiveTab('fem')} 
-                                                            className="px-2 py-1 bg-white border hover:bg-indigo-50 text-indigo-700 border-indigo-200 rounded text-[10px] inline-flex items-center gap-1 font-semibold shadow-sm transition"
-                                                            title="Haz clic para ver y configurar las prácticas en la pestaña dedicada"
+                                                        const manualDisplay = instrument.type === 'manual' ? getManualGradeDisplay(student.id, period.key, instrument.key) : '';
+                                                        const manualNumeric = manualDisplay !== '' ? parseFloat(String(manualDisplay)) : null;
+                                                        const rawCellNum = instrument.type === 'manual'
+                                                            ? (manualNumeric !== null && !isNaN(manualNumeric) ? manualNumeric : null)
+                                                            : calculatedGrade;
+                                                        const effCellNum = rawCellNum !== null
+                                                            ? (pcRule.roundInstruments ? applyGradeRounding(rawCellNum, pcRule.roundingMode)! : rawCellNum)
+                                                            : null;
+                                                        const isCellFailingMin = Boolean(
+                                                            pcRule.requireMinGradeToPass &&
+                                                            effCellNum !== null &&
+                                                            effCellNum < pcRule.minGradeToPass &&
+                                                            isPcInstRequired(instrument.key)
+                                                        );
+
+                                                        return (
+                                                        <td
+                                                            key={`${period.key}-${instrument.key}`}
+                                                            className={`border ${
+                                                                isCellFailingMin
+                                                                    ? 'bg-red-100/90'
+                                                                    : (finalIsGreen || finalIsRed)
+                                                                        ? ''
+                                                                        : practicalPeriod
+                                                                            ? 'bg-emerald-50/30'
+                                                                            : instrument.type === 'calculated'
+                                                                                ? 'bg-sky-50'
+                                                                                : 'bg-amber-50/20'
+                                                            }`}
                                                         >
-                                                            <SettingsIcon className="w-3 h-3 text-indigo-500 inline-block" />
-                                                            {complete.isFctActive ? 'FCT (Antigua)' : complete.isFemActive && complete.femGrade !== null ? `FEM (${complete.femGrade?.toFixed(1)})` : 'Configurar'}
-                                                        </button>
+                                                        {instrument.type === 'manual' ? (
+                                                            <input 
+                                                                type="number" 
+                                                                step="0.1" 
+                                                                min="0" 
+                                                                max="10" 
+                                                                value={manualDisplay} 
+                                                                onChange={e => handleManualGradeChange(student.id, period.key, instrument.key, e.target.value)} 
+                                                                placeholder="-"
+                                                                title={
+                                                                    isCellFailingMin
+                                                                        ? `Apartado suspenso (< ${pcRule.minGradeToPass.toFixed(2)}): impide aprobar el ${period.name}`
+                                                                        : `Nota de ${instrument.name} (${period.name}). Haz clic para escribir.`
+                                                                }
+                                                                className={`w-16 p-1.5 text-center bg-transparent focus:bg-yellow-100 hover:bg-white border rounded outline-none transition text-xs ${
+                                                                    isCellFailingMin
+                                                                        ? 'text-red-700 font-bold border-red-400'
+                                                                        : 'border-transparent focus:border-blue-400 hover:border-gray-300 font-medium'
+                                                                }`}
+                                                            />
+                                                        ) : practicalPeriod ? (
+                                                            <input
+                                                                type="number"
+                                                                step="0.1"
+                                                                min="0"
+                                                                max="10"
+                                                                value={calculatedGrade !== null ? calculatedGrade : ''}
+                                                                onChange={e => handlePracticalGradeChange(student.id, practicalPeriod, instrument.key, e.target.value)}
+                                                                placeholder="-"
+                                                                title={
+                                                                    isCellFailingMin
+                                                                        ? `Apartado suspenso (< ${pcRule.minGradeToPass.toFixed(2)}): impide aprobar el ${period.name}`
+                                                                        : `Nota de ${instrument.name} (${period.name}). ${
+                                                                            practicalSourceEval && hasPracticalRubricScores(practicalSourceEval) && !practicalSourceEval.isDirectEntry
+                                                                                ? 'Calculada por rúbrica (puedes editarla directamente aquí).'
+                                                                                : 'Haz clic para introducir o editar la nota directa.'
+                                                                        }`
+                                                                }
+                                                                className={`w-16 p-1.5 text-center bg-transparent focus:bg-yellow-100 hover:bg-white border rounded outline-none transition text-xs ${
+                                                                    isCellFailingMin
+                                                                        ? 'text-red-700 font-bold border-red-400'
+                                                                        : 'border-transparent focus:border-emerald-500 hover:border-gray-300 font-medium'
+                                                                }`}
+                                                            />
+                                                        ) : (
+                                                            <span
+                                                                className={`p-1.5 block ${isCellFailingMin ? 'text-red-700 font-bold' : ''}`}
+                                                                title={isCellFailingMin ? `Apartado suspenso (< ${pcRule.minGradeToPass.toFixed(2)}): impide aprobar el ${period.name}` : undefined}
+                                                            >
+                                                                {effCellNum !== null ? effCellNum.toFixed(2) : '-'}
+                                                            </span>
+                                                        )}
+                                                        </td>
+                                                    )}),
+                                                    <td
+                                                        key={`${period.key}-avg`}
+                                                        className={`p-1.5 border font-bold ${avgIsRed ? 'text-red-700 bg-red-100/70' : finalIsGreen ? 'text-emerald-900' : 'text-black bg-stone-100/70'}`}
+                                                        title={
+                                                            periodEval?.rawAverage !== null && periodEval?.rawAverage !== studentAverage
+                                                                ? `Media exacta: ${periodEval.rawAverage.toFixed(2)} → Redondeada: ${studentAverage?.toFixed(2)}`
+                                                                : undefined
+                                                        }
+                                                    >
+                                                        {studentAverage !== null ? studentAverage.toFixed(2) : '-'}
+                                                    </td>,
+                                                    <td
+                                                        key={`${period.key}-status`}
+                                                        className={`p-1.5 border text-[11px] leading-tight ${
+                                                            studentAverage === null
+                                                                ? 'text-gray-400'
+                                                                : periodEval.blockedByMinGrade
+                                                                    ? 'bg-red-100/80 text-red-700 font-bold'
+                                                                    : !periodEval.isPassed
+                                                                        ? 'text-red-700 font-semibold'
+                                                                        : 'text-emerald-800 font-semibold'
+                                                        }`}
+                                                        title={periodEval?.statusText}
+                                                    >
+                                                        {studentAverage === null ? '-' : periodEval.statusText}
                                                     </td>
+                                                ];
+                                            })}
+                                            <>
+                                                {/* Media PC (Teo/Prac) before FEM */}
+                                                <td
+                                                    className={`p-1.5 border font-semibold ${complete.isFailedAcademic && complete.academicGrade !== null ? 'text-red-700 bg-red-100/70' : finalIsGreen ? 'text-emerald-900' : 'text-gray-800 bg-amber-50/50'}`}
+                                                    title={complete.rawAcademicGrade !== null && complete.rawAcademicGrade !== complete.academicGrade ? `Exacta: ${complete.rawAcademicGrade.toFixed(2)}` : undefined}
+                                                >
+                                                    {complete.academicGrade !== null ? complete.academicGrade.toFixed(2) : '-'}
+                                                </td>
 
-                                                    {/* NOTA FINAL MÓDULO */}
-                                                    <td className={`p-1.5 border font-extrabold text-[13px] ${complete.finalGrade !== null && complete.finalGrade < 5 ? 'text-red-600' : 'text-emerald-700'} bg-emerald-50`}>
-                                                        {complete.finalGrade !== null ? complete.finalGrade.toFixed(2) : '-'}
-                                                    </td>
-                                                </>
-                                            );
-                                        })()}
-                                    </tr>
-                                ))}
-                            </React.Fragment>
-                        ))}
-                    </tbody>
-                </table>
-            </div>
+                                                {/* + Prácticas (FEM) Status */}
+                                                <td className="p-1 border text-center whitespace-nowrap">
+                                                    <button 
+                                                        type="button"
+                                                        onClick={() => setActiveTab('fem')} 
+                                                        className="px-2 py-1 bg-white border hover:bg-indigo-50 text-indigo-700 border-indigo-200 rounded text-[10px] inline-flex items-center gap-1 font-semibold shadow-sm transition"
+                                                        title="Haz clic para ver y configurar las prácticas en la pestaña dedicada"
+                                                    >
+                                                        <SettingsIcon className="w-3 h-3 text-indigo-500 inline-block" />
+                                                        {complete.isFctActive ? 'FCT (Antigua)' : complete.isFemActive && complete.femGrade !== null ? `FEM (${complete.femGrade?.toFixed(1)})` : 'Configurar'}
+                                                    </button>
+                                                </td>
+
+                                                {/* NOTA FINAL MÓDULO */}
+                                                <td
+                                                    className={`p-1.5 border font-extrabold text-[13px] ${finalIsRed ? 'text-red-700 bg-red-100/80' : finalIsGreen ? 'text-emerald-800 bg-emerald-100/80' : 'text-gray-400'}`}
+                                                    title={complete.rawFinalGrade !== null && complete.rawFinalGrade !== complete.finalGrade ? `Exacta: ${complete.rawFinalGrade.toFixed(2)}` : undefined}
+                                                >
+                                                    {complete.finalGrade !== null ? complete.finalGrade.toFixed(2) : '-'}
+                                                </td>
+
+                                                {/* Estado Final */}
+                                                <td
+                                                    className={`p-1.5 border text-[11px] leading-tight ${
+                                                        complete.finalGrade === null
+                                                            ? 'text-gray-400'
+                                                            : complete.blockedByMinGrade
+                                                                ? 'bg-red-100/80 text-red-700 font-bold'
+                                                                : complete.finalGrade < 5
+                                                                    ? 'text-red-700 font-semibold'
+                                                                    : 'text-emerald-800 font-semibold'
+                                                    }`}
+                                                    title={complete.statusText}
+                                                >
+                                                    {complete.finalGrade === null ? '-' : complete.statusText}
+                                                </td>
+                                            </>
+                                        </tr>
+                                    );
+                                    })}
+                                </React.Fragment>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            </>
         )}
         {activeTab === 'fem' && (
             <div className="p-6 space-y-6">
@@ -831,13 +1264,30 @@ const GestionAcademicaView: React.FC = () => {
                                                             ? 'dual' 
                                                             : 'none';
 
-                                                const studentAverageMap = finalGradesAndAverages.studentGrades[student.id].averages;
-                                                const complete = calculateStudentPcGradeComplete(studentAverageMap, stConfig, localPcFemSettings);
+                                                const studentGradeEntry = finalGradesAndAverages.studentGrades[student.id];
+                                                const studentAverageMap = studentGradeEntry.averages;
+                                                const complete = calculateStudentPcGradeComplete(studentAverageMap, stConfig, localPcFemSettings, pcRule, studentGradeEntry.periodEvals);
+                                                const femRowFailed = complete.finalGrade !== null && (complete.finalGrade < 5 || complete.blockedByMinGrade);
+                                                const femRowPassed = complete.finalGrade !== null && !femRowFailed;
+                                                const femRowTone = femRowPassed
+                                                    ? 'bg-emerald-50/85 hover:bg-emerald-100/80'
+                                                    : femRowFailed
+                                                        ? 'bg-red-50/85 hover:bg-red-100/80'
+                                                        : sIdx % 2 !== 0
+                                                            ? 'bg-gray-50 hover:bg-indigo-50/20'
+                                                            : 'bg-white hover:bg-indigo-50/20';
+                                                const femStickyTone = femRowPassed
+                                                    ? 'bg-emerald-50 border-l-4 border-l-emerald-500'
+                                                    : femRowFailed
+                                                        ? 'bg-red-50 border-l-4 border-l-red-500'
+                                                        : sIdx % 2 !== 0
+                                                            ? 'bg-gray-50'
+                                                            : 'bg-white';
 
                                                 return (
-                                                    <tr key={student.id} className={`hover:bg-indigo-50/10 border-b ${sIdx % 2 !== 0 ? 'bg-gray-50' : 'bg-white'}`}>
+                                                    <tr key={student.id} className={`border-b transition-colors ${femRowTone}`}>
                                                         {/* Student Name */}
-                                                        <td className="p-2.5 border text-left font-semibold text-gray-800 min-w-[220px] sticky left-0 z-10 bg-inherit shadow-[1px_0_0_rgba(0,0,0,0.1)]">
+                                                        <td className={`p-2.5 border text-left font-semibold text-gray-800 min-w-[220px] sticky left-0 z-10 shadow-[1px_0_0_rgba(0,0,0,0.1)] ${femStickyTone}`}>
                                                             <div className="flex items-center gap-2">
                                                                 <StudentAvatar student={student} size="xs" />
                                                                 <span className="truncate">{formatStudentFullName(student)}</span>
@@ -1079,12 +1529,18 @@ const GestionAcademicaView: React.FC = () => {
                                                         <td className="p-3 border bg-indigo-50/10 font-bold">
                                                             {complete.finalGrade !== null ? (
                                                                 <div className="flex flex-col items-center justify-center">
-                                                                    <span className={`text-[13px] font-extrabold ${complete.finalGrade >= 5 ? 'text-indigo-800' : 'text-red-600'}`}>
+                                                                    <span className={`text-[13px] font-extrabold ${complete.finalGrade >= 5 && !complete.blockedByMinGrade ? 'text-indigo-800' : 'text-red-600'}`}>
                                                                         {complete.finalGrade.toFixed(2)}
                                                                     </span>
-                                                                    <span className="text-[9px] text-gray-400 font-normal leading-none mt-0.5" title={complete.femLabel}>
-                                                                        {complete.isFctActive ? '100% PC' : complete.isFemActive && !complete.isFailedAcademic ? `${localPcFemSettings.pcWeight}% + ${localPcFemSettings.femWeight}%` : 'Módulo PC'}
-                                                                    </span>
+                                                                    {complete.blockedByMinGrade ? (
+                                                                        <span className="text-[10px] text-red-600 font-bold leading-tight mt-0.5" title={complete.statusText}>
+                                                                            {complete.statusText}
+                                                                        </span>
+                                                                    ) : (
+                                                                        <span className="text-[9px] text-gray-400 font-normal leading-none mt-0.5" title={complete.femLabel}>
+                                                                            {complete.isFctActive ? '100% PC' : complete.isFemActive && !complete.isFailedAcademic ? `${localPcFemSettings.pcWeight}% + ${localPcFemSettings.femWeight}%` : 'Módulo PC'}
+                                                                        </span>
+                                                                    )}
                                                                 </div>
                                                             ) : (
                                                                 <span className="text-gray-400">-</span>
@@ -1111,7 +1567,7 @@ const GestionAcademicaView: React.FC = () => {
                      <thead className="bg-gray-100">
                         <tr>
                             <th className="p-2 border font-semibold text-gray-600 text-left min-w-[220px] sticky left-0 bg-gray-100 z-20">Alumno</th>
-                            {COURSE_MODULES.map(module => <th key={module.name} colSpan={module.trimesters + 3} className="p-2 border font-semibold text-gray-600">{module.name}</th>)}
+                            {COURSE_MODULES.map(module => <th key={module.name} colSpan={module.trimesters + 4} className="p-2 border font-semibold text-gray-600">{module.name}</th>)}
                         </tr>
                          <tr>
                             <th className="p-2 border font-semibold text-gray-600 text-left min-w-[220px] sticky left-0 bg-gray-100 z-20"></th>
@@ -1121,77 +1577,195 @@ const GestionAcademicaView: React.FC = () => {
                                 ...(module.trimesters === 3 ? [<th key={`${module.name}-t3`} className="p-2 border font-semibold text-gray-500 text-[10px]">T3</th>] : []),
                                 <th key={`${module.name}-rec`} className="p-2 border font-semibold text-gray-500 text-[10px]">REC</th>,
                                 <th key={`${module.name}-final`} className="p-2 border font-bold text-gray-700 bg-gray-200">FINAL</th>,
+                                <th key={`${module.name}-status`} className="p-2 border font-semibold text-gray-600 text-[10px] bg-gray-200 min-w-[130px]">Estado</th>,
                                 <th key={`${module.name}-action`} className="p-2 border font-semibold text-gray-500 text-[10px]">Acción</th>,
                             ])}
                         </tr>
                     </thead>
                     <tbody>
-                         {students.map((student, index) => (
-                            <tr key={student.id} className={`group hover:bg-orange-100 ${index % 2 !== 0 ? 'bg-blue-50' : 'bg-green-50'}`}>
-                                <td className={`p-1.5 border text-left font-semibold text-gray-800 min-w-[220px] sticky left-0 z-10 group-hover:bg-orange-100 ${index % 2 !== 0 ? 'bg-blue-50' : 'bg-green-50'}`}>
+                         {students.map((student, index) => {
+                            const studentCourseGrades = localCourseGrades[student.id] || {};
+                            const moduleSummaries = COURSE_MODULES.map(module => {
+                                const isConvalidated = studentCourseGrades[module.name]?.isConvalidated;
+                                const recVal = studentCourseGrades[module.name]?.rec ?? null;
+
+                                let t1Val: number | null = null;
+                                let t2Val: number | null = null;
+                                let t3Val: number | null = null;
+                                let finalVal: number | null = null;
+                                let t1FailedMin = false;
+                                let t2FailedMin = false;
+                                let t3FailedMin = false;
+                                let finalBlocked = false;
+                                let finalPassed = false;
+                                let statusText = '-';
+                                let calculated = false;
+
+                                if (module.name === 'Optativa' || module.name === 'Proyecto') {
+                                    const modRule = module.name === 'Optativa' ? optativaRule : proyectoRule;
+                                    const modEval = evaluateModularGrades(
+                                        student.id,
+                                        localInstrumentGrades,
+                                        module.name === 'Optativa' ? optativaInstrumentosEvaluacion : proyectoInstrumentosEvaluacion,
+                                        localCalculatedStudentGrades[student.id],
+                                        modRule,
+                                        module.name === 'Proyecto'
+                                            ? { proyectoGroups, proyectoEvaluations, courseGrades: localCourseGrades }
+                                            : undefined
+                                    );
+                                    calculated = true;
+                                    t1Val = modEval.t1;
+                                    t2Val = modEval.t2;
+                                    t3Val = modEval.t3;
+                                    t1FailedMin = t1Val !== null && !modEval.periods.t1.isPassed;
+                                    t2FailedMin = t2Val !== null && !modEval.periods.t2.isPassed;
+                                    t3FailedMin = t3Val !== null && !modEval.periods.t3.isPassed;
+
+                                    if (recVal !== null && !isNaN(recVal)) {
+                                        finalVal = applyGradeRounding(recVal, modRule.roundingMode);
+                                        finalPassed = finalVal !== null && finalVal >= 5;
+                                        finalBlocked = false;
+                                        statusText = finalVal === null ? '-' : finalPassed ? 'Aprobado (Rec.)' : 'Suspenso';
+                                    } else {
+                                        finalVal = modEval.final;
+                                        finalBlocked = modEval.periods.final.blockedByMinGrade;
+                                        finalPassed = modEval.periods.final.isPassed;
+                                        statusText = modEval.periods.final.statusText;
+                                    }
+                                } else {
+                                    const stored = studentCourseGrades[module.name] || {};
+                                    t1Val = stored.t1 ?? null;
+                                    t2Val = stored.t2 ?? null;
+                                    t3Val = stored.t3 ?? null;
+                                    const summary = evaluateCourseModuleSummary(
+                                        t1Val,
+                                        t2Val,
+                                        module.trimesters === 3 ? t3Val : null,
+                                        recVal,
+                                        DEFAULT_MODULE_GRADING_RULE
+                                    );
+                                    finalVal = summary.roundedAverage;
+                                    finalBlocked = summary.blockedByMinGrade;
+                                    finalPassed = summary.isPassed;
+                                    statusText = summary.statusText;
+                                    t1FailedMin = t1Val !== null && t1Val < 5;
+                                    t2FailedMin = t2Val !== null && t2Val < 5;
+                                    t3FailedMin = t3Val !== null && t3Val < 5;
+                                }
+
+                                return {
+                                    module,
+                                    isConvalidated,
+                                    recVal,
+                                    t1Val,
+                                    t2Val,
+                                    t3Val,
+                                    finalVal,
+                                    t1FailedMin,
+                                    t2FailedMin,
+                                    t3FailedMin,
+                                    finalBlocked,
+                                    finalPassed,
+                                    statusText,
+                                    calculated,
+                                };
+                            });
+
+                            const evaluatedMods = moduleSummaries.filter(m => !m.isConvalidated && m.finalVal !== null);
+                            const hasAnyFailedMod = evaluatedMods.some(m => !m.finalPassed);
+                            const allEvaluatedPassed = evaluatedMods.length > 0 && !hasAnyFailedMod;
+                            const otrosRowClass = hasAnyFailedMod
+                                ? 'bg-red-50/60 hover:bg-red-100/60'
+                                : allEvaluatedPassed
+                                    ? 'bg-emerald-50/60 hover:bg-emerald-100/60'
+                                    : index % 2 !== 0
+                                        ? 'bg-gray-50 hover:bg-orange-50'
+                                        : 'bg-white hover:bg-orange-50';
+                            const otrosStickyClass = hasAnyFailedMod
+                                ? 'bg-red-50 group-hover:bg-red-100 border-l-4 border-l-red-500'
+                                : allEvaluatedPassed
+                                    ? 'bg-emerald-50 group-hover:bg-emerald-100 border-l-4 border-l-emerald-500'
+                                    : index % 2 !== 0
+                                        ? 'bg-gray-50 group-hover:bg-orange-50'
+                                        : 'bg-white group-hover:bg-orange-50';
+
+                            return (
+                            <tr key={student.id} className={`group transition-colors ${otrosRowClass}`}>
+                                <td className={`p-1.5 border text-left font-semibold text-gray-800 min-w-[220px] sticky left-0 z-10 ${otrosStickyClass}`}>
                                     <div className="flex items-center gap-2">
                                         <StudentAvatar student={student} size="xs" />
                                         <span className="truncate">{formatStudentFullName(student)}</span>
                                     </div>
                                 </td>
-                                {COURSE_MODULES.map(module => {
-                                    const studentCourseGrades = localCourseGrades[student.id] || {};
-                                    const isConvalidated = studentCourseGrades[module.name]?.isConvalidated;
-                                    
-                                    let gradesObj: { t1: number | null, t2: number | null, t3: number | null, final: number | null };
-                                    let calculated = false;
-
-                                    if (module.name === 'Optativa') {
-                                        gradesObj = calculateModularGrades(student.id, instrumentGrades, optativaInstrumentosEvaluacion, calculatedStudentGrades[student.id]);
-                                        calculated = true;
-                                    } else if (module.name === 'Proyecto') {
-                                        gradesObj = calculateModularGrades(student.id, instrumentGrades, proyectoInstrumentosEvaluacion, calculatedStudentGrades[student.id]);
-                                        calculated = true;
-                                    } else {
-                                        const stored = studentCourseGrades[module.name] || {};
-                                        const valid = [stored.t1, stored.t2, module.trimesters === 3 ? stored.t3 : null].filter(g => g !== null && g !== undefined) as number[];
-                                        gradesObj = {
-                                            t1: stored.t1 ?? null,
-                                            t2: stored.t2 ?? null,
-                                            t3: stored.t3 ?? null,
-                                            final: valid.length > 0 ? (valid.reduce((a,b) => a+b, 0) / valid.length) : null
-                                        };
-                                    }
-
-                                    const recVal = studentCourseGrades[module.name]?.rec ?? null; 
+                                {moduleSummaries.map(({
+                                    module,
+                                    isConvalidated,
+                                    recVal,
+                                    t1Val,
+                                    t2Val,
+                                    t3Val,
+                                    finalVal,
+                                    t1FailedMin,
+                                    t2FailedMin,
+                                    t3FailedMin,
+                                    finalBlocked,
+                                    finalPassed,
+                                    statusText,
+                                    calculated,
+                                }) => {
+                                    const finalIsRed = finalVal !== null && !finalPassed;
+                                    const modCellTone = finalVal === null
+                                        ? ''
+                                        : finalIsRed
+                                            ? 'bg-red-50/90'
+                                            : 'bg-emerald-50/80';
 
                                     return (
                                         <React.Fragment key={module.name}>
                                             {isConvalidated ? (
                                                 <>
-                                                    <td colSpan={module.trimesters + 2} className="border text-center font-bold text-green-600 bg-green-50">CONVALIDADA</td>
+                                                    <td colSpan={module.trimesters + 3} className="border text-center font-bold text-green-600 bg-green-50">CONVALIDADA</td>
                                                     <td className="border text-center"><button onClick={() => handleToggleConvalidation(student.id, module.name)} className="text-xs text-gray-500 hover:text-red-600 p-1">Anular</button></td>
                                                 </>
                                             ) : (
                                                 <>
-                                                    <td className={`${calculated ? 'bg-gray-50' : ''}`}>
+                                                    <td className={`border ${t1FailedMin ? 'bg-red-100/90' : modCellTone || (calculated ? 'bg-gray-50' : '')}`}>
                                                         {calculated ? 
-                                                            <span className="p-1.5 block text-center font-medium text-gray-700">{gradesObj.t1?.toFixed(2) ?? '-'}</span> :
-                                                            <input type="number" step="0.1" min="0" max="10" value={gradesObj.t1 ?? ''} onChange={e => handleCourseGradeChange(student.id, module.name, 't1', e.target.value)} className="w-16 p-1.5 text-center bg-transparent focus:bg-yellow-100 outline-none" />
+                                                            <span className={`p-1.5 block text-center font-medium ${t1FailedMin ? 'text-red-700 font-bold' : 'text-gray-700'}`}>{t1Val?.toFixed(2) ?? '-'}</span> :
+                                                            <input type="number" step="0.1" min="0" max="10" value={t1Val ?? ''} onChange={e => handleCourseGradeChange(student.id, module.name, 't1', e.target.value)} className={`w-16 p-1.5 text-center bg-transparent focus:bg-yellow-100 outline-none ${t1FailedMin ? 'text-red-700 font-bold' : ''}`} />
                                                         }
                                                     </td>
-                                                    <td className={`${calculated ? 'bg-gray-50' : ''}`}>
+                                                    <td className={`border ${t2FailedMin ? 'bg-red-100/90' : modCellTone || (calculated ? 'bg-gray-50' : '')}`}>
                                                         {calculated ?
-                                                            <span className="p-1.5 block text-center font-medium text-gray-700">{gradesObj.t2?.toFixed(2) ?? '-'}</span> :
-                                                            <input type="number" step="0.1" min="0" max="10" value={gradesObj.t2 ?? ''} onChange={e => handleCourseGradeChange(student.id, module.name, 't2', e.target.value)} className="w-16 p-1.5 text-center bg-transparent focus:bg-yellow-100 outline-none" />
+                                                            <span className={`p-1.5 block text-center font-medium ${t2FailedMin ? 'text-red-700 font-bold' : 'text-gray-700'}`}>{t2Val?.toFixed(2) ?? '-'}</span> :
+                                                            <input type="number" step="0.1" min="0" max="10" value={t2Val ?? ''} onChange={e => handleCourseGradeChange(student.id, module.name, 't2', e.target.value)} className={`w-16 p-1.5 text-center bg-transparent focus:bg-yellow-100 outline-none ${t2FailedMin ? 'text-red-700 font-bold' : ''}`} />
                                                         }
                                                     </td>
                                                     {module.trimesters === 3 && (
-                                                        <td className={`${calculated ? 'bg-gray-50' : ''}`}>
+                                                        <td className={`border ${t3FailedMin ? 'bg-red-100/90' : modCellTone || (calculated ? 'bg-gray-50' : '')}`}>
                                                             {calculated ?
-                                                                <span className="p-1.5 block text-center font-medium text-gray-700">{gradesObj.t3?.toFixed(2) ?? '-'}</span> :
-                                                                <input type="number" step="0.1" min="0" max="10" value={gradesObj.t3 ?? ''} onChange={e => handleCourseGradeChange(student.id, module.name, 't3', e.target.value)} className="w-16 p-1.5 text-center bg-transparent focus:bg-yellow-100 outline-none" />
+                                                                <span className={`p-1.5 block text-center font-medium ${t3FailedMin ? 'text-red-700 font-bold' : 'text-gray-700'}`}>{t3Val?.toFixed(2) ?? '-'}</span> :
+                                                                <input type="number" step="0.1" min="0" max="10" value={t3Val ?? ''} onChange={e => handleCourseGradeChange(student.id, module.name, 't3', e.target.value)} className={`w-16 p-1.5 text-center bg-transparent focus:bg-yellow-100 outline-none ${t3FailedMin ? 'text-red-700 font-bold' : ''}`} />
                                                             }
                                                         </td>
                                                     )}
-                                                    <td className="border"><input type="number" step="0.1" min="0" max="10" value={recVal ?? ''} onChange={e => handleCourseGradeChange(student.id, module.name, 'rec', e.target.value)} className="w-16 p-1.5 text-center bg-transparent focus:bg-yellow-100 outline-none" /></td>
-                                                    <td className={`p-1.5 border font-bold ${gradesObj.final !== null && gradesObj.final < 5 ? 'text-red-600' : 'text-black'} bg-stone-100`}>{gradesObj.final?.toFixed(2) ?? '-'}</td>
-                                                    <td className="border text-center">
+                                                    <td className={`border ${modCellTone}`}><input type="number" step="0.1" min="0" max="10" value={recVal ?? ''} onChange={e => handleCourseGradeChange(student.id, module.name, 'rec', e.target.value)} className="w-16 p-1.5 text-center bg-transparent focus:bg-yellow-100 outline-none" /></td>
+                                                    <td className={`p-1.5 border font-bold ${finalIsRed ? 'text-red-700 bg-red-100/90' : finalVal !== null ? 'text-emerald-800 bg-emerald-100/80' : 'text-black bg-stone-100'}`}>{finalVal?.toFixed(2) ?? '-'}</td>
+                                                    <td
+                                                        className={`p-1.5 border text-[11px] leading-tight ${
+                                                            finalVal === null
+                                                                ? 'text-gray-400'
+                                                                : finalBlocked
+                                                                    ? 'bg-red-100/90 text-red-700 font-bold'
+                                                                    : !finalPassed
+                                                                        ? 'bg-red-100/70 text-red-700 font-semibold'
+                                                                        : 'bg-emerald-100/70 text-emerald-800 font-semibold'
+                                                        }`}
+                                                        title={statusText}
+                                                    >
+                                                        {finalVal === null ? '-' : statusText}
+                                                    </td>
+                                                    <td className={`border text-center ${modCellTone}`}>
                                                         <button onClick={() => handleToggleConvalidation(student.id, module.name)} className="text-xs bg-green-100 text-green-700 px-2 py-1 rounded hover:bg-green-200">Convalidar</button>
                                                     </td>
                                                 </>
@@ -1200,7 +1774,7 @@ const GestionAcademicaView: React.FC = () => {
                                     );
                                 })}
                             </tr>
-                         ))}
+                         );})}
                     </tbody>
                 </table>
              </div>
@@ -1461,6 +2035,12 @@ const GestionAcademicaView: React.FC = () => {
             </div>
           </div>
         )}
+        {/* Modal: Direct Practical Exam Entry */}
+        <ModalNotasExamenesPracticos
+          isOpen={isPracticalModalOpen}
+          onClose={() => setIsPracticalModalOpen(false)}
+          initialPeriod="t1"
+        />
     </div>
   );
 };

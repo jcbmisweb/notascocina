@@ -8,7 +8,8 @@ import { CookingCountdownTimer } from '../components/ExamenPractico/CookingCount
 import { TabletModeView } from '../components/ExamenPractico/TabletModeView';
 import { useAppContext } from '../context/AppContext';
 import { StudentAvatar, formatStudentFullName } from '../components/StudentAvatar';
-import { ModalNotasExamenesPracticos, hasPracticalRubricScores } from '../components/ModalNotasExamenesPracticos';
+import { ModalNotasExamenesPracticos } from '../components/ModalNotasExamenesPracticos';
+import { hasPracticalRubricScores, isValidPracticalExamEvaluation } from '../services/gradeCalculator';
 
 interface ExamenesPracticosViewProps {
     isFocusMode: boolean;
@@ -17,9 +18,9 @@ interface ExamenesPracticosViewProps {
 
 const PERIODS: { key: ExamPeriod; label: string; shortLabel: string; isFinalFormat: boolean }[] = [
     { key: 't1', label: '1º Trimestre', shortLabel: '1º Trim', isFinalFormat: false },
-    { key: 't2', label: 'Examen Final', shortLabel: 'Final', isFinalFormat: true },
+    { key: 't2', label: '2º Trim. (Ex. Final)', shortLabel: '2º Trim', isFinalFormat: true },
     { key: 'rec', label: 'Recuperación', shortLabel: 'Recup', isFinalFormat: true },
-    { key: 't3', label: 'Examen de Junio', shortLabel: 'Junio', isFinalFormat: true },
+    { key: 't3', label: '3º Trim. (Junio)', shortLabel: 'Junio', isFinalFormat: true },
 ];
 
 const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMode, setIsFocusMode }) => {
@@ -29,7 +30,7 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
         return students.filter(s => !isStudentConvalidated(s.id, 'pc'));
     }, [students, isStudentConvalidated]);
     
-    const [activePeriod, setActivePeriod] = useState<ExamPeriod>('t2'); // Defaults to the newly updated Examen Final!
+    const [activePeriod, setActivePeriod] = useState<ExamPeriod>('t1');
     const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
     const [currentEvaluation, setCurrentEvaluation] = useState<PracticalExamEvaluation | null>(null);
@@ -63,7 +64,7 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
     const evaluatedStudents = useMemo(() => {
         return new Set(
             practicalExamEvaluations
-                .filter(e => e.examPeriod === activePeriod && (hasPracticalRubricScores(e) || typeof e.finalScore === 'number'))
+                .filter(e => e.examPeriod === activePeriod && isValidPracticalExamEvaluation(e))
                 .map(e => e.studentId)
         );
     }, [practicalExamEvaluations, activePeriod]);
@@ -189,10 +190,28 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
         });
     };
 
+    const hasScoresForActiveFormat = useMemo(() => {
+        if (!currentEvaluation?.scores) return false;
+        if (currentPeriodConfig.isFinalFormat) {
+            return FINAL_EXAM_SECTIONS.some(section =>
+                section.criteria.some(crit => {
+                    const scoreData = currentEvaluation.scores?.[section.id]?.[crit.id];
+                    return scoreData && typeof scoreData.score === 'number' && !isNaN(scoreData.score);
+                })
+            );
+        }
+        return PRACTICAL_EXAM_RUBRIC.some(ra =>
+            ra.criteria.some(crit => {
+                const scoreData = currentEvaluation.scores?.[ra.id]?.[crit.id];
+                return scoreData && typeof scoreData.score === 'number' && !isNaN(scoreData.score);
+            })
+        );
+    }, [currentEvaluation, currentPeriodConfig.isFinalFormat]);
+
     const isUsingDirectScoreOnly = Boolean(
-        currentEvaluation?.isDirectEntry &&
-        !hasPracticalRubricScores(currentEvaluation) &&
-        typeof currentEvaluation?.finalScore === 'number'
+        !hasScoresForActiveFormat &&
+        typeof currentEvaluation?.finalScore === 'number' &&
+        (currentEvaluation.isDirectEntry || isValidPracticalExamEvaluation(currentEvaluation))
     );
 
     const finalPointsData = useMemo(() => {
@@ -211,7 +230,11 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
 
     const handleSaveEvaluation = () => {
         if (currentEvaluation) {
-            const rubricHasScores = hasPracticalRubricScores(currentEvaluation);
+            const rubricHasScores = hasScoresForActiveFormat;
+            if (!rubricHasScores && !currentEvaluation.isDirectEntry && !isValidPracticalExamEvaluation(currentEvaluation)) {
+                addToast('Puntúa al menos un criterio de la rúbrica o usa "Poner Notas Directas".', 'warning');
+                return;
+            }
             const finalScore = finalPointsData.scale10;
             const evalToSave: PracticalExamEvaluation = {
                 ...currentEvaluation,
@@ -739,7 +762,7 @@ const ExamenesPracticosView: React.FC<ExamenesPracticosViewProps> = ({ isFocusMo
                                             🔥 Cocinando
                                         </span>
                                     )}
-                                    {typeof stEval?.finalScore === 'number' && (
+                                    {isValidPracticalExamEvaluation(stEval) && typeof stEval?.finalScore === 'number' && (
                                         <span
                                             className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
                                                 stEval.finalScore >= 5

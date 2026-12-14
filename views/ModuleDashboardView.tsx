@@ -23,14 +23,17 @@ import { ModalNotasExamenesPracticos } from '../components/ModalNotasExamenesPra
 import { StudentAvatar, formatStudentFullName } from '../components/StudentAvatar';
 import { ExportButtons } from '../components/ExportButtons';
 import {
-    calculateStudentPeriodAverages,
-    calculateModularGrades,
+    DEFAULT_MODULE_GRADING_RULE,
+    applyGradeRounding,
+    evaluateStudentPcPeriods,
+    evaluateModularGrades,
     calculateStudentPcGradeComplete,
 } from '../services/gradeCalculator';
 import {
     calculateProyectoStudentAnalytics,
     getNumericValue,
 } from '../services/academicAnalytics';
+import { PDF_THEMES, drawThemedHeaderAndFooter } from '../services/pdfTheme';
 
 interface ModuleDashboardViewProps {
     module: 'pc' | 'optativa' | 'proyecto';
@@ -61,6 +64,22 @@ interface StudentModuleRow {
     t3: number | null;
     rec: number | null;
     finalGrade: number | null;
+    // Pass & blocking info per period/final
+    t1Passed?: boolean;
+    t1Blocked?: boolean;
+    t1Status?: string;
+    t2Passed?: boolean;
+    t2Blocked?: boolean;
+    t2Status?: string;
+    t3Passed?: boolean;
+    t3Blocked?: boolean;
+    t3Status?: string;
+    recPassed?: boolean;
+    recBlocked?: boolean;
+    recStatus?: string;
+    finalPassed?: boolean;
+    blockedByMinGrade?: boolean;
+    statusText?: string;
     // PC specific
     femDisplay?: string;
     isFailedAcademic?: boolean;
@@ -80,23 +99,30 @@ const formatScore = (val: number | null | undefined): string => {
     return val.toFixed(2);
 };
 
-const getScoreClass = (val: number | null | undefined, isFinal = false): string => {
+const getScoreClass = (val: number | null | undefined, isFinal = false, blocked = false): string => {
     if (val === null || val === undefined || isNaN(val)) return 'text-gray-400 font-normal';
-    if (val < 5) return isFinal ? 'text-red-600 font-bold' : 'text-red-600 font-semibold';
+    if (val < 5 || blocked) return isFinal ? 'text-red-700 font-bold' : 'text-red-600 font-semibold';
     return isFinal ? 'text-emerald-700 font-bold' : 'text-gray-900 font-semibold';
 };
 
-const calcColumnSummary = (values: (number | null | undefined)[]) => {
-    const valid = values.filter((v): v is number => v !== null && v !== undefined && !isNaN(v));
-    if (valid.length === 0) {
+const calcColumnSummary = (
+    rows: StudentModuleRow[],
+    getVal: (r: StudentModuleRow) => number | null,
+    getPassed: (r: StudentModuleRow) => boolean
+) => {
+    const evaluatedRows = rows.filter(r => {
+        const v = getVal(r);
+        return v !== null && v !== undefined && !isNaN(v);
+    });
+    if (evaluatedRows.length === 0) {
         return { avg: null as number | null, passed: 0, evaluated: 0 };
     }
-    const sum = valid.reduce((acc, v) => acc + v, 0);
-    const passed = valid.filter(v => v >= 5).length;
+    const sum = evaluatedRows.reduce((acc, r) => acc + (getVal(r) as number), 0);
+    const passed = evaluatedRows.filter(r => getPassed(r)).length;
     return {
-        avg: sum / valid.length,
+        avg: sum / evaluatedRows.length,
         passed,
-        evaluated: valid.length,
+        evaluated: evaluatedRows.length,
     };
 };
 
@@ -174,6 +200,32 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
         return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
     }, [activeStudents]);
 
+    const moduleRule = context.gradingRules?.[module] || DEFAULT_MODULE_GRADING_RULE;
+
+    const isPcInstRequired = (instrumentKey: 'examen' | 'servicios' | 'practico'): boolean => {
+        const list = Object.values(context.pcInstrumentosEvaluacion || {}) as InstrumentoEvaluacion[];
+        if (instrumentKey === 'examen') {
+            const inst = list.find(i => i.nombre?.toLowerCase() === 'examen' || i.id?.toLowerCase() === 'examen');
+            return inst ? inst.requiereMinimo !== false : true;
+        }
+        if (instrumentKey === 'servicios') {
+            const inst = list.find(i => i.nombre?.toLowerCase().includes('servicio'));
+            return inst ? inst.requiereMinimo !== false : true;
+        }
+        const inst = list.find(i => {
+            const n = i.nombre?.toLowerCase() || '';
+            return n.includes('práctico') || n.includes('practico');
+        });
+        return inst ? inst.requiereMinimo !== false : true;
+    };
+
+    const isBreakdownCellFailing = (val: number | null | undefined, instrumentKey: 'examen' | 'servicios' | 'practico'): boolean => {
+        if (val === null || val === undefined || isNaN(val)) return false;
+        if (!moduleRule.requireMinGradeToPass) return val < 5;
+        if (!isPcInstRequired(instrumentKey)) return val < 5;
+        return val < moduleRule.minGradeToPass;
+    };
+
     // Calculate accurate trimester and final grades for each active student (matching FichaAlumno & GestionAcademica)
     const studentRows: StudentModuleRow[] = useMemo(() => {
         const examInstrument = (Object.values(context.pcInstrumentosEvaluacion || {}) as InstrumentoEvaluacion[]).find(
@@ -181,32 +233,51 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
         );
 
         const getPcExamScore = (studentId: string, periodKey: 't1' | 't2', index: 0 | 1): number | null => {
+            let val: number | null = null;
             if (examInstrument) {
                 const activitiesInPeriod = (examInstrument.activities || []).filter(a => a.trimester === periodKey);
                 const activity = activitiesInPeriod[index];
                 if (activity) {
                     const direct = getNumericValue(context.instrumentGrades[studentId]?.[activity.id]);
-                    if (direct !== null) return direct;
+                    if (direct !== null) val = direct;
                 }
             }
-            const manualKey = index === 0 ? 'examen1' : 'examen2';
-            const manualVal = context.academicGrades[studentId]?.[periodKey]?.manualGrades?.[manualKey];
-            return getNumericValue(manualVal);
+            if (val === null) {
+                const manualKey = index === 0 ? 'examen1' : 'examen2';
+                const manualVal = context.academicGrades[studentId]?.[periodKey]?.manualGrades?.[manualKey];
+                val = getNumericValue(manualVal);
+            }
+            if (val !== null && moduleRule.roundInstruments) {
+                return applyGradeRounding(val, moduleRule.roundingMode);
+            }
+            return val;
+        };
+
+        const getEffCalc = (val: number | null | undefined): number | null => {
+            if (val === null || val === undefined || isNaN(val)) return null;
+            return moduleRule.roundInstruments ? applyGradeRounding(val, moduleRule.roundingMode) : val;
         };
 
         return activeStudents.map(student => {
             if (module === 'pc') {
-                const periodAverages = calculateStudentPeriodAverages(
+                const periodEvals = evaluateStudentPcPeriods(
                     context.academicGrades[student.id],
                     context.calculatedStudentGrades[student.id],
                     student.id,
                     context.instrumentGrades,
-                    context.pcInstrumentosEvaluacion
+                    context.pcInstrumentosEvaluacion,
+                    moduleRule
                 );
+                const periodAverages: Record<string, number | null> = {};
+                Object.keys(periodEvals).forEach(k => {
+                    periodAverages[k] = periodEvals[k].roundedAverage;
+                });
                 const complete = calculateStudentPcGradeComplete(
                     periodAverages,
                     context.femConfigs[student.id],
-                    context.pcFemSettings
+                    context.pcFemSettings,
+                    moduleRule,
+                    periodEvals
                 );
 
                 let femDisplay = 'No aplica';
@@ -214,7 +285,7 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                     femDisplay = 'FCT (No modifica)';
                 } else if (complete.isFemActive && complete.femGrade !== null) {
                     femDisplay = complete.isFailedAcademic
-                        ? `FEM ${complete.femGrade.toFixed(2)} (PC < 5)`
+                        ? `FEM ${complete.femGrade.toFixed(2)} (PC suspenso)`
                         : `FEM ${complete.femGrade.toFixed(2)}`;
                 }
 
@@ -227,27 +298,40 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                     t3: null,
                     rec: periodAverages.rec ?? null,
                     finalGrade: complete.finalGrade ?? null,
+                    t1Passed: periodEvals.t1?.isPassed ?? false,
+                    t1Blocked: periodEvals.t1?.blockedByMinGrade ?? false,
+                    t1Status: periodEvals.t1?.statusText ?? '-',
+                    t2Passed: periodEvals.t2?.isPassed ?? false,
+                    t2Blocked: periodEvals.t2?.blockedByMinGrade ?? false,
+                    t2Status: periodEvals.t2?.statusText ?? '-',
+                    recPassed: periodEvals.rec?.isPassed ?? false,
+                    recBlocked: periodEvals.rec?.blockedByMinGrade ?? false,
+                    recStatus: periodEvals.rec?.statusText ?? '-',
+                    finalPassed: complete.finalGrade !== null && !complete.isFailedAcademic,
+                    blockedByMinGrade: complete.blockedByMinGrade,
+                    statusText: complete.statusText,
                     femDisplay,
                     isFailedAcademic: complete.isFailedAcademic,
                     pcBreakdown: {
                         t1Ex1: getPcExamScore(student.id, 't1', 0),
                         t1Ex2: getPcExamScore(student.id, 't1', 1),
-                        t1Serv: calc?.serviceAverages?.t1 ?? null,
-                        t1Prac: calc?.practicalExams?.t1 ?? null,
+                        t1Serv: getEffCalc(calc?.serviceAverages?.t1),
+                        t1Prac: getEffCalc(calc?.practicalExams?.t1),
                         t2Ex1: getPcExamScore(student.id, 't2', 0),
                         t2Ex2: getPcExamScore(student.id, 't2', 1),
-                        t2Serv: calc?.serviceAverages?.t2 ?? null,
-                        t2Prac: calc?.practicalExams?.t2 ?? null,
+                        t2Serv: getEffCalc(calc?.serviceAverages?.t2),
+                        t2Prac: getEffCalc(calc?.practicalExams?.t2),
                     },
                 };
             }
 
             if (module === 'optativa') {
-                const modCalc = calculateModularGrades(
+                const modEval = evaluateModularGrades(
                     student.id,
                     context.instrumentGrades,
                     context.optativaInstrumentosEvaluacion,
-                    context.calculatedStudentGrades[student.id]
+                    context.calculatedStudentGrades[student.id],
+                    moduleRule
                 );
                 const storedOpt =
                     context.courseGrades[student.id]?.['Optativa'] ||
@@ -256,19 +340,29 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                     context.courseGrades[student.id]?.['Cocina Sostenible'] ||
                     {};
 
-                const t1 = modCalc.t1 ?? getNumericValue(storedOpt.t1);
-                const t2 = modCalc.t2 ?? getNumericValue(storedOpt.t2);
-                const t3 = modCalc.t3 ?? getNumericValue(storedOpt.t3);
-                const rec = getNumericValue(storedOpt.rec);
+                const t1 = modEval.t1 ?? applyGradeRounding(getNumericValue(storedOpt.t1), moduleRule.roundingMode);
+                const t2 = modEval.t2 ?? applyGradeRounding(getNumericValue(storedOpt.t2), moduleRule.roundingMode);
+                const t3 = modEval.t3 ?? applyGradeRounding(getNumericValue(storedOpt.t3), moduleRule.roundingMode);
+                const rec = applyGradeRounding(getNumericValue(storedOpt.rec), moduleRule.roundingMode);
 
                 const validTrims = [t1, t2, t3].filter((g): g is number => g !== null && !isNaN(g));
                 const ordinaryFinal =
-                    modCalc.final ??
+                    modEval.final ??
                     (validTrims.length > 0
-                        ? validTrims.reduce((a, b) => a + b, 0) / validTrims.length
-                        : getNumericValue((storedOpt as any).final));
+                        ? applyGradeRounding(validTrims.reduce((a, b) => a + b, 0) / validTrims.length, moduleRule.roundingMode)
+                        : applyGradeRounding(getNumericValue((storedOpt as any).final), moduleRule.roundingMode));
 
                 const finalGrade = rec !== null ? rec : ordinaryFinal;
+                const recOverrides = rec !== null;
+                const finalPassed = recOverrides
+                    ? rec >= 5
+                    : modEval.final !== null
+                        ? modEval.periods.final.isPassed
+                        : (finalGrade !== null && finalGrade >= 5);
+                const blockedFinal = recOverrides ? false : modEval.periods.final.blockedByMinGrade;
+                const statusText = recOverrides
+                    ? (finalPassed ? 'Aprobado (Rec.)' : 'Suspenso')
+                    : (modEval.final !== null ? modEval.periods.final.statusText : (finalGrade === null ? '-' : finalPassed ? 'Aprobado' : 'Suspenso'));
 
                 return {
                     student,
@@ -277,6 +371,21 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                     t3,
                     rec,
                     finalGrade,
+                    t1Passed: modEval.t1 !== null ? modEval.periods.t1.isPassed : (t1 !== null && t1 >= 5),
+                    t1Blocked: modEval.periods.t1.blockedByMinGrade,
+                    t1Status: modEval.periods.t1.statusText,
+                    t2Passed: modEval.t2 !== null ? modEval.periods.t2.isPassed : (t2 !== null && t2 >= 5),
+                    t2Blocked: modEval.periods.t2.blockedByMinGrade,
+                    t2Status: modEval.periods.t2.statusText,
+                    t3Passed: modEval.t3 !== null ? modEval.periods.t3.isPassed : (t3 !== null && t3 >= 5),
+                    t3Blocked: modEval.periods.t3.blockedByMinGrade,
+                    t3Status: modEval.periods.t3.statusText,
+                    recPassed: rec !== null && rec >= 5,
+                    recBlocked: false,
+                    recStatus: rec !== null ? (rec >= 5 ? 'Aprobado' : 'Suspenso') : '-',
+                    finalPassed,
+                    blockedByMinGrade: blockedFinal,
+                    statusText,
                 };
             }
 
@@ -287,11 +396,17 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                 context.proyectoEvaluations,
                 context.courseGrades
             );
-            const modCalc = calculateModularGrades(
+            const modEval = evaluateModularGrades(
                 student.id,
                 context.instrumentGrades,
                 context.proyectoInstrumentosEvaluacion,
-                context.calculatedStudentGrades[student.id]
+                context.calculatedStudentGrades[student.id],
+                moduleRule,
+                {
+                    proyectoGroups: context.proyectoGroups,
+                    proyectoEvaluations: context.proyectoEvaluations,
+                    courseGrades: context.courseGrades,
+                }
             );
             const storedProy =
                 context.courseGrades[student.id]?.['Proyecto'] ||
@@ -299,17 +414,17 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                 context.courseGrades[student.id]?.['Proyecto Intermodular'] ||
                 {};
 
-            const t1 = modCalc.t1 ?? getNumericValue(storedProy.t1);
-            const t2 = modCalc.t2 ?? getNumericValue(storedProy.t2);
-            const t3 = proyAnalytics.finalGrade ?? modCalc.t3 ?? getNumericValue(storedProy.t3);
-            const rec = getNumericValue(storedProy.rec);
+            const t1 = modEval.t1 ?? applyGradeRounding(getNumericValue(storedProy.t1), moduleRule.roundingMode);
+            const t2 = modEval.t2 ?? applyGradeRounding(getNumericValue(storedProy.t2), moduleRule.roundingMode);
+            const t3 = applyGradeRounding(proyAnalytics.finalGrade ?? null, moduleRule.roundingMode) ?? modEval.t3 ?? applyGradeRounding(getNumericValue(storedProy.t3), moduleRule.roundingMode);
+            const rec = applyGradeRounding(getNumericValue(storedProy.rec), moduleRule.roundingMode);
 
             const validTrims = [t1, t2, t3].filter((g): g is number => g !== null && !isNaN(g));
             const ordinaryFinal =
-                proyAnalytics.finalGrade ??
-                modCalc.final ??
-                getNumericValue((storedProy as any).final) ??
-                (validTrims.length > 0 ? validTrims.reduce((a, b) => a + b, 0) / validTrims.length : null);
+                applyGradeRounding(proyAnalytics.finalGrade ?? null, moduleRule.roundingMode) ??
+                modEval.final ??
+                applyGradeRounding(getNumericValue((storedProy as any).final), moduleRule.roundingMode) ??
+                (validTrims.length > 0 ? applyGradeRounding(validTrims.reduce((a, b) => a + b, 0) / validTrims.length, moduleRule.roundingMode) : null);
 
             const ev = context.proyectoEvaluations?.studentEvaluations?.[student.id];
             const grp = context.proyectoGroups.find(g => (g.studentIds || []).includes(student.id));
@@ -321,7 +436,21 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
             const finalGrade =
                 rec !== null
                     ? rec
-                    : ordinaryFinal ?? (ev?.finalGrade !== undefined && ev?.finalGrade !== null ? Number(ev.finalGrade) : null);
+                    : ordinaryFinal ?? (ev?.finalGrade !== undefined && ev?.finalGrade !== null ? applyGradeRounding(Number(ev.finalGrade), moduleRule.roundingMode) : null);
+
+            const recOverrides = rec !== null;
+            const hasFailedSections = modEval.periods.final.failedSections.length > 0;
+            const blockedFinal = Boolean(!recOverrides && moduleRule.requireMinGradeToPass && finalGrade !== null && finalGrade >= 5 && hasFailedSections);
+            const finalPassed = finalGrade !== null && finalGrade >= 5 && !blockedFinal;
+            const statusText = recOverrides
+                ? (finalPassed ? 'Aprobado (Rec.)' : 'Suspenso')
+                : blockedFinal
+                    ? modEval.periods.final.statusText
+                    : finalGrade === null
+                        ? '-'
+                        : finalPassed
+                            ? 'Aprobado'
+                            : 'Suspenso';
 
             return {
                 student,
@@ -330,6 +459,21 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                 t3,
                 rec,
                 finalGrade,
+                t1Passed: modEval.t1 !== null ? modEval.periods.t1.isPassed : (t1 !== null && t1 >= 5),
+                t1Blocked: modEval.periods.t1.blockedByMinGrade,
+                t1Status: modEval.periods.t1.statusText,
+                t2Passed: modEval.t2 !== null ? modEval.periods.t2.isPassed : (t2 !== null && t2 >= 5),
+                t2Blocked: modEval.periods.t2.blockedByMinGrade,
+                t2Status: modEval.periods.t2.statusText,
+                t3Passed: modEval.t3 !== null ? modEval.periods.t3.isPassed : (t3 !== null && t3 >= 5),
+                t3Blocked: modEval.periods.t3.blockedByMinGrade,
+                t3Status: modEval.periods.t3.statusText,
+                recPassed: rec !== null && rec >= 5,
+                recBlocked: false,
+                recStatus: rec !== null ? (rec >= 5 ? 'Aprobado' : 'Suspenso') : '-',
+                finalPassed,
+                blockedByMinGrade: blockedFinal,
+                statusText,
                 groupName: grp?.name ?? null,
                 groupColorClass: grp?.color?.split(' ')[0] || 'bg-purple-500',
                 isCoord,
@@ -342,6 +486,7 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
     }, [
         activeStudents,
         module,
+        moduleRule,
         context.academicGrades,
         context.calculatedStudentGrades,
         context.instrumentGrades,
@@ -380,11 +525,11 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
     // Summary stats across filtered rows
     const summaryStats = useMemo(() => {
         return {
-            t1: calcColumnSummary(filteredRows.map(r => r.t1)),
-            t2: calcColumnSummary(filteredRows.map(r => r.t2)),
-            t3: calcColumnSummary(filteredRows.map(r => r.t3)),
-            rec: calcColumnSummary(filteredRows.map(r => r.rec)),
-            final: calcColumnSummary(filteredRows.map(r => r.finalGrade)),
+            t1: calcColumnSummary(filteredRows, r => r.t1, r => Boolean(r.t1Passed)),
+            t2: calcColumnSummary(filteredRows, r => r.t2, r => Boolean(r.t2Passed)),
+            t3: calcColumnSummary(filteredRows, r => r.t3, r => Boolean(r.t3Passed)),
+            rec: calcColumnSummary(filteredRows, r => r.rec, r => Boolean(r.recPassed)),
+            final: calcColumnSummary(filteredRows, r => r.finalGrade, r => Boolean(r.finalPassed)),
         };
     }, [filteredRows]);
 
@@ -416,17 +561,18 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                 'T2 Ex.2',
                 'T2 Serv.',
                 'T2 Prác.',
-                'Nota Final'
+                'Nota Final',
+                'Estado'
             );
         } else if (module === 'proyecto' && viewMode === 'details') {
-            headers.push('Restaurante / Equipo', 'Nota Grupal', 'Nota Indiv.', 'Observación', 'Nota Final');
+            headers.push('Restaurante / Equipo', 'Nota Grupal', 'Nota Indiv.', 'Observación', 'Nota Final', 'Estado');
         } else {
             if (module === 'proyecto') headers.push('Restaurante / Equipo');
             headers.push('1º Trimestre', '2º Trimestre');
             if (showT3Column) headers.push('3º Trimestre');
             headers.push('Recuperación');
             if (module === 'pc') headers.push('Prácticas (FEM/FCT)');
-            headers.push('Nota Final');
+            headers.push('Nota Final', 'Estado');
         }
 
         const rows = filteredRows.map((row, idx) => {
@@ -444,6 +590,7 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                     formatScore(b?.t2Serv),
                     formatScore(b?.t2Prac),
                     formatScore(row.finalGrade),
+                    row.statusText || '-',
                 ];
             }
             if (module === 'proyecto' && viewMode === 'details') {
@@ -454,16 +601,22 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                     formatScore(row.effectiveInd),
                     row.hasIssue ? row.motivoAjuste || 'No colaboró' : 'Normal',
                     formatScore(row.finalGrade),
+                    row.statusText || '-',
                 ];
             }
             if (module === 'proyecto') {
                 base.push(row.groupName || 'Sin grupo');
             }
-            base.push(formatScore(row.t1), formatScore(row.t2));
-            if (showT3Column) base.push(formatScore(row.t3));
+            base.push(
+                row.t1Blocked ? `${formatScore(row.t1)} (${row.t1Status})` : formatScore(row.t1),
+                row.t2Blocked ? `${formatScore(row.t2)} (${row.t2Status})` : formatScore(row.t2)
+            );
+            if (showT3Column) {
+                base.push(row.t3Blocked ? `${formatScore(row.t3)} (${row.t3Status})` : formatScore(row.t3));
+            }
             base.push(formatScore(row.rec));
             if (module === 'pc') base.push(row.femDisplay || 'No aplica');
-            base.push(formatScore(row.finalGrade));
+            base.push(formatScore(row.finalGrade), row.statusText || '-');
             return base;
         });
 
@@ -473,27 +626,61 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
     const handleExportPdf = () => {
         const { headers, rows } = buildExportData();
         const doc = new jsPDF(headers.length > 8 ? 'l' : 'p', 'mm', 'a4');
-        const dateStr = new Date().toLocaleDateString('es-ES');
-
-        doc.setFontSize(14).setFont('helvetica', 'bold').setTextColor(30);
-        doc.text(`Notas por Trimestre — ${moduleName}`, 14, 16);
-        doc.setFontSize(9).setFont('helvetica', 'normal').setTextColor(100);
-        doc.text(
-            `${context.instituteData?.name || ''} · ${context.teacherData?.name || ''} · ${dateStr}`,
-            14,
-            22
-        );
+        const theme = PDF_THEMES[module];
+        const marginX = 12;
+        const pdfTitle = `Notas por Trimestre — ${moduleName}`;
+        const pdfSubtitle = viewMode === 'details'
+            ? `Desglose detallado (${filteredRows.length} alumnos activos)`
+            : `Resumen por trimestres (${filteredRows.length} alumnos activos)`;
 
         autoTable(doc, {
-            startY: 28,
+            startY: 39,
+            margin: { top: 39, left: marginX, right: marginX, bottom: 18 },
             head: [headers],
             body: rows,
             theme: 'grid',
-            headStyles: { fillColor: [30, 41, 59], textColor: 255, fontSize: 8, fontStyle: 'bold' },
+            headStyles: { fillColor: theme.headFill, textColor: theme.headText, fontSize: 8, fontStyle: 'bold' },
             styles: { fontSize: 8, cellPadding: 2.2 },
             columnStyles: {
                 0: { halign: 'center', cellWidth: 10 },
                 1: { halign: 'left' },
+            },
+            didParseCell: (data) => {
+                if (data.section === 'body') {
+                    const rowData = filteredRows[data.row.index];
+                    if (!rowData) return;
+                    if (rowData.finalGrade !== null) {
+                        if (rowData.finalPassed) {
+                            data.cell.styles.fillColor = [232, 248, 238];
+                            if (data.column.index >= headers.length - 2) {
+                                data.cell.styles.textColor = [21, 128, 61];
+                                data.cell.styles.fontStyle = 'bold';
+                            }
+                        } else {
+                            data.cell.styles.fillColor = [254, 236, 236];
+                            if (data.column.index >= headers.length - 2) {
+                                data.cell.styles.textColor = [185, 28, 28];
+                                data.cell.styles.fontStyle = 'bold';
+                            }
+                        }
+                    }
+                    const rawText = String(data.cell.raw ?? '');
+                    if (rawText.includes('(Suspenso')) {
+                        data.cell.styles.textColor = [185, 28, 28];
+                        data.cell.styles.fontStyle = 'bold';
+                    }
+                }
+            },
+            didDrawPage: () => {
+                drawThemedHeaderAndFooter({
+                    doc,
+                    teacherData: context.teacherData,
+                    instituteData: context.instituteData,
+                    title: pdfTitle,
+                    subtitle: pdfSubtitle,
+                    themeKey: module,
+                    marginX,
+                });
             },
         });
 
@@ -859,6 +1046,35 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                     </span>
                 </div>
 
+                {/* Active Rounding / Minimum Rules Bar */}
+                {(moduleRule.roundingMode !== 'none' || moduleRule.requireMinGradeToPass) && (
+                    <div className="px-6 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="font-bold inline-flex items-center gap-1.5">
+                                <AlertTriangleIcon className="w-4 h-4 text-amber-700" />
+                                Reglas activas:
+                            </span>
+                            {moduleRule.roundingMode !== 'none' && (
+                                <span className="px-2 py-0.5 bg-white border border-amber-200 rounded font-medium">
+                                    Redondeo: {moduleRule.roundingMode === 'standard' ? 'Matemático clásico' : moduleRule.roundingMode === 'standard_pass_only' ? 'Solo si aprueba (>=5)' : moduleRule.roundingMode === 'ceil' ? 'Siempre al alza' : 'Truncar a la baja'}
+                                </span>
+                            )}
+                            {moduleRule.requireMinGradeToPass && (
+                                <span className="px-2 py-0.5 bg-red-50 border border-red-200 text-red-700 rounded font-semibold">
+                                    Mínimo obligatorio por apartado: {moduleRule.minGradeToPass.toFixed(2)}
+                                </span>
+                            )}
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => onNavigate(`${module}-instrumentos`)}
+                            className="text-xs font-semibold text-purple-700 hover:text-purple-900 underline"
+                        >
+                            Cambiar reglas en Instrumentos
+                        </button>
+                    </div>
+                )}
+
                 {/* Data Table */}
                 <div className="overflow-x-auto">
                     <table className="w-full text-sm text-left border-collapse">
@@ -879,6 +1095,7 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                                         <th className="px-4 py-3 text-right border-l border-gray-200 text-gray-900">
                                             Nota Final
                                         </th>
+                                        <th className="px-4 py-3 text-left text-gray-700 bg-gray-100/70">Estado / Aviso</th>
                                     </>
                                 ) : module === 'proyecto' && viewMode === 'details' ? (
                                     <>
@@ -887,6 +1104,7 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                                         <th className="px-4 py-3 text-right">Nota Indiv.</th>
                                         <th className="px-4 py-3">Colaboración / Motivo</th>
                                         <th className="px-4 py-3 text-right text-gray-900">Nota Final</th>
+                                        <th className="px-4 py-3 text-left text-gray-700 bg-gray-100/70">Estado</th>
                                         <th className="px-4 py-3 text-center">Acción</th>
                                     </>
                                 ) : (
@@ -902,6 +1120,9 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                                         <th className="px-4 py-3 text-right text-gray-900 bg-gray-100/70">
                                             Nota Final
                                         </th>
+                                        <th className="px-4 py-3 text-left text-gray-700 bg-gray-100/70 min-w-[165px]">
+                                            Estado / Observación
+                                        </th>
                                         {module === 'proyecto' && <th className="px-4 py-3 text-center">Acción</th>}
                                     </>
                                 )}
@@ -911,7 +1132,7 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                         <tbody className="divide-y divide-gray-100">
                             {filteredRows.length === 0 ? (
                                 <tr>
-                                    <td colSpan={12} className="px-6 py-10 text-center text-sm text-gray-500">
+                                    <td colSpan={14} className="px-6 py-10 text-center text-sm text-gray-500">
                                         {activeStudents.length === 0
                                             ? 'No hay alumnos activos en este módulo (todos los alumnos figuran como convalidados o no hay matrícula).'
                                             : 'No se encontraron alumnos que coincidan con el filtro aplicado.'}
@@ -920,9 +1141,21 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                             ) : (
                                 filteredRows.map((row, idx) => {
                                     const { student } = row;
+                                    const rowToneClass =
+                                        row.finalGrade === null
+                                            ? 'bg-white hover:bg-gray-50/80'
+                                            : row.finalPassed
+                                                ? 'bg-emerald-50/85 hover:bg-emerald-100/80'
+                                                : 'bg-red-50/85 hover:bg-red-100/80';
+                                    const firstCellAccent =
+                                        row.finalGrade === null
+                                            ? ''
+                                            : row.finalPassed
+                                                ? 'border-l-4 border-l-emerald-500'
+                                                : 'border-l-4 border-l-red-500';
                                     return (
-                                        <tr key={student.id} className="bg-white hover:bg-gray-50/80 transition-colors">
-                                            <td className="px-4 py-2.5 text-center text-xs text-gray-400 tabular-nums">
+                                        <tr key={student.id} className={`${rowToneClass} transition-colors`}>
+                                            <td className={`px-4 py-2.5 text-center text-xs text-gray-500 tabular-nums ${firstCellAccent}`}>
                                                 {idx + 1}
                                             </td>
                                             <td className="px-4 py-2.5">
@@ -941,32 +1174,35 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
 
                                             {module === 'pc' && viewMode === 'details' ? (
                                                 <>
-                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t1Ex1)}`}>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${isBreakdownCellFailing(row.pcBreakdown?.t1Ex1, 'examen') ? 'bg-red-100/90 text-red-700 font-bold' : getScoreClass(row.pcBreakdown?.t1Ex1)}`}>
                                                         {formatScore(row.pcBreakdown?.t1Ex1)}
                                                     </td>
-                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t1Ex2)}`}>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${isBreakdownCellFailing(row.pcBreakdown?.t1Ex2, 'examen') ? 'bg-red-100/90 text-red-700 font-bold' : getScoreClass(row.pcBreakdown?.t1Ex2)}`}>
                                                         {formatScore(row.pcBreakdown?.t1Ex2)}
                                                     </td>
-                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t1Serv)}`}>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${isBreakdownCellFailing(row.pcBreakdown?.t1Serv, 'servicios') ? 'bg-red-100/90 text-red-700 font-bold' : getScoreClass(row.pcBreakdown?.t1Serv)}`}>
                                                         {formatScore(row.pcBreakdown?.t1Serv)}
                                                     </td>
-                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t1Prac)}`}>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${isBreakdownCellFailing(row.pcBreakdown?.t1Prac, 'practico') ? 'bg-red-100/90 text-red-700 font-bold' : getScoreClass(row.pcBreakdown?.t1Prac)}`}>
                                                         {formatScore(row.pcBreakdown?.t1Prac)}
                                                     </td>
-                                                    <td className={`px-3 py-2.5 text-right tabular-nums border-l border-gray-100 ${getScoreClass(row.pcBreakdown?.t2Ex1)}`}>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums border-l border-gray-100 ${isBreakdownCellFailing(row.pcBreakdown?.t2Ex1, 'examen') ? 'bg-red-100/90 text-red-700 font-bold' : getScoreClass(row.pcBreakdown?.t2Ex1)}`}>
                                                         {formatScore(row.pcBreakdown?.t2Ex1)}
                                                     </td>
-                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t2Ex2)}`}>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${isBreakdownCellFailing(row.pcBreakdown?.t2Ex2, 'examen') ? 'bg-red-100/90 text-red-700 font-bold' : getScoreClass(row.pcBreakdown?.t2Ex2)}`}>
                                                         {formatScore(row.pcBreakdown?.t2Ex2)}
                                                     </td>
-                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t2Serv)}`}>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${isBreakdownCellFailing(row.pcBreakdown?.t2Serv, 'servicios') ? 'bg-red-100/90 text-red-700 font-bold' : getScoreClass(row.pcBreakdown?.t2Serv)}`}>
                                                         {formatScore(row.pcBreakdown?.t2Serv)}
                                                     </td>
-                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${getScoreClass(row.pcBreakdown?.t2Prac)}`}>
+                                                    <td className={`px-3 py-2.5 text-right tabular-nums ${isBreakdownCellFailing(row.pcBreakdown?.t2Prac, 'practico') ? 'bg-red-100/90 text-red-700 font-bold' : getScoreClass(row.pcBreakdown?.t2Prac)}`}>
                                                         {formatScore(row.pcBreakdown?.t2Prac)}
                                                     </td>
-                                                    <td className={`px-4 py-2.5 text-right tabular-nums border-l border-gray-100 bg-gray-50/50 ${getScoreClass(row.finalGrade, true)}`}>
+                                                    <td className={`px-4 py-2.5 text-right tabular-nums border-l border-gray-100 ${row.blockedByMinGrade ? 'bg-red-100/80' : ''} ${getScoreClass(row.finalGrade, true, row.blockedByMinGrade)}`}>
                                                         {formatScore(row.finalGrade)}
+                                                    </td>
+                                                    <td className={`px-4 py-2.5 text-xs ${row.blockedByMinGrade ? 'bg-red-100/80 text-red-700 font-bold' : row.finalGrade !== null && !row.finalPassed ? 'text-red-700 font-semibold' : row.finalGrade !== null ? 'text-emerald-800 font-semibold' : 'text-gray-400'}`}>
+                                                        {row.finalGrade !== null ? row.statusText : '-'}
                                                     </td>
                                                 </>
                                             ) : module === 'proyecto' && viewMode === 'details' ? (
@@ -1001,8 +1237,11 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                                                             <span className="text-xs text-gray-500">Normal</span>
                                                         )}
                                                     </td>
-                                                    <td className={`px-4 py-2.5 text-right tabular-nums bg-gray-50/50 ${getScoreClass(row.finalGrade, true)}`}>
+                                                    <td className={`px-4 py-2.5 text-right tabular-nums ${row.blockedByMinGrade ? 'bg-red-100/80' : ''} ${getScoreClass(row.finalGrade, true, row.blockedByMinGrade)}`}>
                                                         {formatScore(row.finalGrade)}
+                                                    </td>
+                                                    <td className={`px-4 py-2.5 text-xs ${row.blockedByMinGrade ? 'bg-red-100/80 text-red-700 font-bold' : row.finalGrade !== null && !row.finalPassed ? 'text-red-700 font-semibold' : row.finalGrade !== null ? 'text-emerald-800 font-semibold' : 'text-gray-400'}`}>
+                                                        {row.finalGrade !== null ? row.statusText : '-'}
                                                     </td>
                                                     <td className="px-4 py-2.5 text-center">
                                                         <button
@@ -1028,27 +1267,73 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                                                             )}
                                                         </td>
                                                     )}
-                                                    <td className={`px-4 py-2.5 text-right tabular-nums ${getScoreClass(row.t1)}`}>
-                                                        {formatScore(row.t1)}
+                                                    <td
+                                                        className={`px-4 py-2.5 text-right tabular-nums ${row.t1Blocked ? 'bg-red-100/80' : ''} ${getScoreClass(row.t1, false, row.t1Blocked)}`}
+                                                        title={row.t1Status}
+                                                    >
+                                                        <div>{formatScore(row.t1)}</div>
+                                                        {row.t1Blocked && (
+                                                            <div className="text-[10px] font-bold text-red-700 leading-tight mt-0.5 max-w-[140px] ml-auto truncate">
+                                                                {row.t1Status}
+                                                            </div>
+                                                        )}
                                                     </td>
-                                                    <td className={`px-4 py-2.5 text-right tabular-nums ${getScoreClass(row.t2)}`}>
-                                                        {formatScore(row.t2)}
+                                                    <td
+                                                        className={`px-4 py-2.5 text-right tabular-nums ${row.t2Blocked ? 'bg-red-100/80' : ''} ${getScoreClass(row.t2, false, row.t2Blocked)}`}
+                                                        title={row.t2Status}
+                                                    >
+                                                        <div>{formatScore(row.t2)}</div>
+                                                        {row.t2Blocked && (
+                                                            <div className="text-[10px] font-bold text-red-700 leading-tight mt-0.5 max-w-[140px] ml-auto truncate">
+                                                                {row.t2Status}
+                                                            </div>
+                                                        )}
                                                     </td>
                                                     {showT3Column && (
-                                                        <td className={`px-4 py-2.5 text-right tabular-nums ${getScoreClass(row.t3)}`}>
-                                                            {formatScore(row.t3)}
+                                                        <td
+                                                            className={`px-4 py-2.5 text-right tabular-nums ${row.t3Blocked ? 'bg-red-100/80' : ''} ${getScoreClass(row.t3, false, row.t3Blocked)}`}
+                                                            title={row.t3Status}
+                                                        >
+                                                            <div>{formatScore(row.t3)}</div>
+                                                            {row.t3Blocked && (
+                                                                <div className="text-[10px] font-bold text-red-700 leading-tight mt-0.5 max-w-[140px] ml-auto truncate">
+                                                                    {row.t3Status}
+                                                                </div>
+                                                            )}
                                                         </td>
                                                     )}
-                                                    <td className={`px-4 py-2.5 text-right tabular-nums ${getScoreClass(row.rec)}`}>
-                                                        {formatScore(row.rec)}
+                                                    <td
+                                                        className={`px-4 py-2.5 text-right tabular-nums ${row.recBlocked ? 'bg-red-100/80' : ''} ${getScoreClass(row.rec, false, row.recBlocked)}`}
+                                                        title={row.recStatus}
+                                                    >
+                                                        <div>{formatScore(row.rec)}</div>
+                                                        {row.recBlocked && (
+                                                            <div className="text-[10px] font-bold text-red-700 leading-tight mt-0.5 max-w-[140px] ml-auto truncate">
+                                                                {row.recStatus}
+                                                            </div>
+                                                        )}
                                                     </td>
                                                     {module === 'pc' && (
                                                         <td className="px-4 py-2.5 text-xs text-gray-600">
                                                             {row.femDisplay}
                                                         </td>
                                                     )}
-                                                    <td className={`px-4 py-2.5 text-right tabular-nums bg-gray-50/70 ${getScoreClass(row.finalGrade, true)}`}>
+                                                    <td className={`px-4 py-2.5 text-right tabular-nums ${row.blockedByMinGrade ? 'bg-red-100/80' : row.finalGrade === null ? 'bg-gray-50/70' : ''} ${getScoreClass(row.finalGrade, true, row.blockedByMinGrade)}`}>
                                                         {formatScore(row.finalGrade)}
+                                                    </td>
+                                                    <td
+                                                        className={`px-4 py-2.5 text-xs leading-tight ${
+                                                            row.finalGrade === null
+                                                                ? 'text-gray-400'
+                                                                : row.blockedByMinGrade
+                                                                    ? 'bg-red-100/80 text-red-700 font-bold'
+                                                                    : !row.finalPassed
+                                                                        ? 'text-red-700 font-semibold'
+                                                                        : 'text-emerald-800 font-semibold'
+                                                        }`}
+                                                        title={row.statusText}
+                                                    >
+                                                        {row.finalGrade !== null ? row.statusText : '-'}
                                                     </td>
                                                     {module === 'proyecto' && (
                                                         <td className="px-4 py-2.5 text-center">
@@ -1095,6 +1380,7 @@ const ModuleDashboardView: React.FC<ModuleDashboardViewProps> = ({ module, onNav
                                     <td className={`px-4 py-3 text-right tabular-nums bg-gray-100/70 ${getScoreClass(summaryStats.final.avg, true)}`}>
                                         {formatScore(summaryStats.final.avg)}
                                     </td>
+                                    <td className="px-4 py-3" />
                                     {module === 'proyecto' && <td className="px-4 py-3" />}
                                 </tr>
                             </tfoot>

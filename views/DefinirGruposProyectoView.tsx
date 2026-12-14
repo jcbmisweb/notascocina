@@ -4,6 +4,7 @@ import { PlusIcon, TrashIcon, SearchIcon, UsersIcon, PrinterIcon, DownloadIcon, 
 import { useAppContext } from '../context/AppContext';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { PDF_THEMES, drawThemedHeaderAndFooter } from '../services/pdfTheme';
 
 const groupColors = [
   'bg-red-100 border-red-300 text-red-900', 
@@ -129,58 +130,28 @@ export const DefinirGruposProyectoView: React.FC = () => {
         return activeStudents.filter(s => !studentAssignments[s.id]);
     }, [activeStudents, studentAssignments]);
 
-const addImageToPdf = (doc: jsPDF, imageData: string | null | undefined, x: number, y: number, w: number, h: number) => {
-    if (imageData && imageData.startsWith('data:image')) {
-        try {
-            const imageType = imageData.substring(imageData.indexOf('/') + 1, imageData.indexOf(';'));
-            doc.addImage(imageData, imageType.toUpperCase(), x, y, w, h);
-        } catch (e) {
-            console.error("Error adding image to PDF:", e);
-        }
-    }
-};
-
     // Print & PDF Export
     const handlePrintOrExportPDF = (action: 'print' | 'download') => {
         const doc = new jsPDF();
         const pageWidth = doc.internal.pageSize.getWidth();
+        const theme = PDF_THEMES.proyecto;
+        const marginX = 12;
 
-        // Top Logos (Center logo on left, Teacher logo on right)
-        if (instituteData.logo) {
-            addImageToPdf(doc, instituteData.logo, 14, 10, 16, 16);
-        }
-        if (teacherData.logo) {
-            addImageToPdf(doc, teacherData.logo, pageWidth - 14 - 16, 10, 16, 16);
-        }
+        const drawHeader = () => {
+            drawThemedHeaderAndFooter({
+                doc,
+                teacherData,
+                instituteData,
+                title: 'EQUIPOS DE TRABAJO — PROYECTO INTERMODULAR',
+                subtitle: `${proyectoGroups.length} Grupos | ${activeStudents.length} Alumnos activos`,
+                themeKey: 'proyecto',
+                marginX,
+            });
+        };
 
-        // Header Title and Info (NO CIF)
-        doc.setFontSize(15);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(30, 41, 59);
-        doc.text(instituteData.name || 'Centro de Formación Profesional', pageWidth / 2, 17, { align: 'center' });
+        drawHeader();
 
-        doc.setFontSize(9);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(100);
-        const subheader = [
-            teacherData.name ? `Docente: ${teacherData.name}` : null,
-            `Fecha: ${new Date().toLocaleDateString('es-ES')}`
-        ].filter(Boolean).join(' | ');
-        doc.text(subheader, pageWidth / 2, 23, { align: 'center' });
-
-        doc.setFontSize(13);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(88, 28, 135); // Purple 900
-        doc.text('MÓDULO: PROYECTO INTERMODULAR', pageWidth / 2, 31, { align: 'center' });
-        doc.setFontSize(10);
-        doc.setTextColor(60);
-        doc.text(`Equipos de Trabajo y Restaurantes Formados (${proyectoGroups.length} Grupos | ${activeStudents.length} Alumnos)`, pageWidth / 2, 37, { align: 'center' });
-
-        doc.setDrawColor(216, 180, 254);
-        doc.setLineWidth(0.4);
-        doc.line(14, 42, pageWidth - 14, 42);
-
-        let currentY = 48;
+        let currentY = 41;
 
         proyectoGroups.forEach((group, groupIdx) => {
             const members = group.studentIds
@@ -198,15 +169,17 @@ const addImageToPdf = (doc: jsPDF, imageData: string | null | undefined, x: numb
             // Group Card Header in PDF
             if (currentY > 240) {
                 doc.addPage();
-                currentY = 20;
+                currentY = 41;
+                drawHeader();
             }
 
-            doc.setFillColor(243, 232, 255); // Light purple
-            doc.roundedRect(14, currentY, pageWidth - 28, 12, 2, 2, 'F');
+            doc.setFillColor(...theme.bannerFill);
+            doc.setDrawColor(...theme.bannerBorder);
+            doc.roundedRect(marginX, currentY, pageWidth - marginX * 2, 12, 2, 2, 'FD');
             doc.setFontSize(11);
             doc.setFont('helvetica', 'bold');
-            doc.setTextColor(88, 28, 135);
-            doc.text(`EQUIPO ${groupIdx + 1}: ${group.name.toUpperCase()}`, 18, currentY + 8);
+            doc.setTextColor(...theme.titleColor);
+            doc.text(`EQUIPO ${groupIdx + 1}: ${group.name.toUpperCase()}`, marginX + 4, currentY + 8);
 
             doc.setFontSize(9);
             doc.setFont('helvetica', 'normal');
@@ -214,7 +187,7 @@ const addImageToPdf = (doc: jsPDF, imageData: string | null | undefined, x: numb
             const coordText = coordinator 
                 ? `COORDINADOR/A: ${coordinator.apellido1} ${coordinator.apellido2}, ${coordinator.nombre}` 
                 : 'COORDINADOR/A: [Sin asignar]';
-            doc.text(coordText, pageWidth - 18, currentY + 8, { align: 'right' });
+            doc.text(coordText, pageWidth - marginX - 4, currentY + 8, { align: 'right' });
 
             currentY += 15;
 
@@ -229,10 +202,10 @@ const addImageToPdf = (doc: jsPDF, imageData: string | null | undefined, x: numb
                 startY: currentY,
                 head: [['#', 'Nombre del Alumno', 'Grupo Base', 'Función / Rol']],
                 body: tableRows.length > 0 ? tableRows : [['-', 'No hay alumnos asignados a este equipo', '-', '-']],
-                theme: 'striped',
+                theme: 'grid',
                 headStyles: {
-                    fillColor: [107, 33, 168],
-                    textColor: [255, 255, 255],
+                    fillColor: theme.headFill,
+                    textColor: theme.headText,
                     fontSize: 8,
                     fontStyle: 'bold'
                 },
@@ -241,20 +214,21 @@ const addImageToPdf = (doc: jsPDF, imageData: string | null | undefined, x: numb
                     textColor: [50, 50, 50]
                 },
                 alternateRowStyles: {
-                    fillColor: [250, 245, 255]
+                    fillColor: theme.altRowFill
                 },
                 columnStyles: {
                     0: { cellWidth: 10, halign: 'center' },
-                    1: { cellWidth: 90 },
+                    1: { cellWidth: 94 },
                     2: { cellWidth: 35, halign: 'center' },
-                    3: { cellWidth: 45, halign: 'center', fontStyle: 'bold' }
+                    3: { cellWidth: 47, halign: 'center', fontStyle: 'bold' }
                 },
-                margin: { left: 14, right: 14 },
+                margin: { top: 39, left: marginX, right: marginX, bottom: 18 },
                 didDrawCell: (data) => {
                     if (data.column.index === 3 && data.cell.raw === '👑 COORDINADOR/A') {
-                        data.cell.styles.textColor = [161, 98, 7]; // Amber/gold
+                        data.cell.styles.textColor = [194, 65, 12];
                     }
-                }
+                },
+                didDrawPage: drawHeader,
             });
 
             currentY = (doc as any).lastAutoTable.finalY + 10;

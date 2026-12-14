@@ -4,7 +4,7 @@ import {
     Student, PracticeGroup, ProyectoGroup, Service, ServiceEvaluation, ServiceRole, EntryExitRecord, 
     AcademicGrades, CourseGrades, PracticalExamEvaluation, TeacherData, InstituteData, Toast, ToastType, StudentCalculatedGrades, TrimesterDates,
     ResultadoAprendizaje, CriterioEvaluacion, InstrumentoEvaluacion, Profesor, UnidadTrabajo, InstrumentGrades,
-    FemConfigs, PcFemSettings, WorkshopPractice, ProyectoEvaluationsState,
+    FemConfigs, PcFemSettings, WorkshopPractice, ProyectoEvaluationsState, GradingRulesByModule, ModuleGradingRule
 } from '../types';
 import { parseFile } from '../services/csvParser';
 import { auth, signInWithGoogle, logout } from '../lib/firebase';
@@ -19,6 +19,7 @@ import { optativaResultadosAprendizaje as optativaResultadosAprendizajeData, opt
 import { proyectoResultadosAprendizaje as proyectoResultadosAprendizajeData, proyectoCriteriosEvaluacion as proyectoCriteriosEvaluacionData, proyectoUnidadesTrabajo as proyectoUnidadesTrabajoData, proyectoInstrumentosEvaluacion as proyectoInstrumentosEvaluacionData } from '../data/proyecto-data';
 
 import { SERVICE_GRADE_WEIGHTS } from '../data/constants';
+import { resolvePracticalExamGrade, DEFAULT_GRADING_RULES } from '../services/gradeCalculator';
 
 
 enum OperationType {
@@ -418,6 +419,9 @@ interface AppContextType {
     setFemConfigs: React.Dispatch<React.SetStateAction<FemConfigs>>;
     pcFemSettings: PcFemSettings;
     setPcFemSettings: React.Dispatch<React.SetStateAction<PcFemSettings>>;
+    gradingRules: GradingRulesByModule;
+    setGradingRules: React.Dispatch<React.SetStateAction<GradingRulesByModule>>;
+    updateModuleGradingRule: (moduleKey: 'pc' | 'optativa' | 'proyecto', rule: ModuleGradingRule) => void;
 
     // Auth
     user: User | null;
@@ -481,6 +485,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const [practicalExamEvaluations, setPracticalExamEvaluations, setPracticalExamEvaluationsRaw] = useSyncedState<PracticalExamEvaluation[]>('practicalExamEvaluations', [], user, setSyncStatus);
     const [femConfigs, setFemConfigs, setFemConfigsRaw] = useSyncedState<FemConfigs>('femConfigs', {}, user, setSyncStatus);
     const [pcFemSettings, setPcFemSettings, setPcFemSettingsRaw] = useSyncedState<PcFemSettings>('pcFemSettings', { pcWeight: 80, femWeight: 20, recEvaluates100Percent: true }, user, setSyncStatus);
+    const [gradingRules, setGradingRules, setGradingRulesRaw] = useSyncedState<GradingRulesByModule>('gradingRules', DEFAULT_GRADING_RULES, user, setSyncStatus);
+
+    const updateModuleGradingRule = useCallback((moduleKey: 'pc' | 'optativa' | 'proyecto', rule: ModuleGradingRule) => {
+        setGradingRules(prev => ({
+            ...DEFAULT_GRADING_RULES,
+            ...(prev || {}),
+            [moduleKey]: rule,
+        }));
+    }, [setGradingRules]);
     
     // App Config States
     const [teacherData, setTeacherData, setTeacherDataRaw] = useSyncedState<TeacherData>('teacher-app-data', { name: 'Juan Codina Barranco', email: 'juan.codina@murciaeduca.es', logo: null }, user, setSyncStatus);
@@ -644,6 +657,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 { key: 'practicalExamEvaluations', current: practicalExamEvaluations, rawSetter: setPracticalExamEvaluationsRaw },
                 { key: 'femConfigs', current: femConfigs, rawSetter: setFemConfigsRaw },
                 { key: 'pcFemSettings', current: pcFemSettings, rawSetter: setPcFemSettingsRaw },
+                { key: 'gradingRules', current: gradingRules, rawSetter: setGradingRulesRaw },
                 { key: 'teacher-app-data', current: teacherData, rawSetter: setTeacherDataRaw },
                 { key: 'institute-app-data', current: instituteData, rawSetter: setInstituteDataRaw },
                 { key: 'trimester-dates', current: trimesterDates, rawSetter: setTrimesterDatesRaw },
@@ -839,6 +853,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             'practicalExamEvaluations': setPracticalExamEvaluationsRaw,
             'femConfigs': setFemConfigsRaw,
             'pcFemSettings': setPcFemSettingsRaw,
+            'gradingRules': setGradingRulesRaw,
             'teacher-app-data': setTeacherDataRaw,
             'institute-app-data': setInstituteDataRaw,
             'trimester-dates': setTrimesterDatesRaw,
@@ -1019,13 +1034,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
     
             (['t1', 't2', 't3', 'rec'] as const).forEach(period => {
-                const exam = practicalExamEvaluations.find(e => e.studentId === student.id && e.examPeriod === period);
-                studentGrades[student.id].practicalExams[period] = exam?.finalScore ?? null;
+                studentGrades[student.id].practicalExams[period] = resolvePracticalExamGrade(
+                    student.id,
+                    period,
+                    practicalExamEvaluations,
+                    instrumentGrades,
+                    pcInstrumentosEvaluacion,
+                    academicGrades[student.id]
+                );
             });
         });
     
         return studentGrades;
-    }, [students, services, serviceEvaluations, workshopPractices, practicalExamEvaluations, practiceGroups]);
+    }, [students, services, serviceEvaluations, workshopPractices, practicalExamEvaluations, practiceGroups, instrumentGrades, pcInstrumentosEvaluacion, academicGrades]);
     
     // --- CRUD Handlers ---
     const createCRUDHandlers = (
@@ -1218,7 +1239,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const keysToRemove = [
             'students', 'practiceGroups', 'proyectoGroups', 'services', 'serviceEvaluations', 'serviceRoles', 'entryExitRecords', 
             'academicGrades', 'instrumentGrades', 'courseGrades', 'proyectoEvaluations', 'practicalExamEvaluations', 'teacher-app-data', 'institute-app-data', 
-            'trimester-dates', 'femConfigs', 'pcFemSettings',
+            'trimester-dates', 'femConfigs', 'pcFemSettings', 'gradingRules',
             'pc-resultadosAprendizaje', 'pc-criteriosEvaluacion', 'pc-instrumentosEvaluacion', 'pc-unidadesTrabajo',
             'optativa-resultadosAprendizaje', 'optativa-criteriosEvaluacion', 'optativa-instrumentosEvaluacion', 'optativa-unidadesTrabajo',
             'proyecto-resultadosAprendizaje', 'proyecto-criteriosEvaluacion', 'proyecto-instrumentosEvaluacion', 'proyecto-unidadesTrabajo',
@@ -1262,6 +1283,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                         emptyVal = mockProfesores;
                     } else if (key === 'pcFemSettings') {
                         emptyVal = { pcWeight: 80, femWeight: 20, recEvaluates100Percent: true };
+                    } else if (key === 'gradingRules') {
+                        emptyVal = DEFAULT_GRADING_RULES;
                     } else if (key === 'teacher-app-data') {
                         emptyVal = { name: 'Juan Codina Barranco', email: 'juan.codina@murciaeduca.es', logo: null };
                     } else if (key === 'institute-app-data') {
@@ -1427,7 +1450,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const value: AppContextType = {
         students, setStudents, practiceGroups, setPracticeGroups, proyectoGroups, setProyectoGroups, services, setServices, workshopPractices, setWorkshopPractices, serviceEvaluations, setServiceEvaluations, serviceRoles, setServiceRoles, entryExitRecords, setEntryExitRecords, academicGrades, setAcademicGrades, instrumentGrades, setInstrumentGrades, courseGrades, setCourseGrades, proyectoEvaluations, setProyectoEvaluations, practicalExamEvaluations, setPracticalExamEvaluations, teacherData, setTeacherData, instituteData, setInstituteData, trimesterDates, setTrimesterDates,
-        femConfigs, setFemConfigs, pcFemSettings, setPcFemSettings,
+        femConfigs, setFemConfigs, pcFemSettings, setPcFemSettings, gradingRules, setGradingRules, updateModuleGradingRule,
         
         pcResultadosAprendizaje, setPcResultadosAprendizaje, pcCriteriosEvaluacion, setPcCriteriosEvaluacion, pcInstrumentosEvaluacion, setPcInstrumentosEvaluacion, pcUnidadesTrabajo, setPcUnidadesTrabajo,
         optativaResultadosAprendizaje, setOptativaResultadosAprendizaje, optativaCriteriosEvaluacion, setOptativaCriteriosEvaluacion, optativaInstrumentosEvaluacion, setOptativaInstrumentosEvaluacion, optativaUnidadesTrabajo, setOptativaUnidadesTrabajo,

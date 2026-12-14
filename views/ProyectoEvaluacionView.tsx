@@ -10,6 +10,7 @@ import { DEFAULT_PROYECTO_CONFIG, ProyectoStructureConfig, RetoConfig } from '..
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { StudentAvatar, formatStudentFullName } from '../components/StudentAvatar';
+import { PDF_THEMES, drawThemedHeaderAndFooter } from '../services/pdfTheme';
 
 export const ProyectoEvaluacionView: React.FC = () => {
     const { 
@@ -327,53 +328,11 @@ export const ProyectoEvaluacionView: React.FC = () => {
         });
     }, [sortedStudents, searchTerm, filterGroup, studentGroupMap]);
 
-const addImageToPdf = (doc: jsPDF, imageData: string | null | undefined, x: number, y: number, w: number, h: number) => {
-    if (imageData && imageData.startsWith('data:image')) {
-        try {
-            const imageType = imageData.substring(imageData.indexOf('/') + 1, imageData.indexOf(';'));
-            doc.addImage(imageData, imageType.toUpperCase(), x, y, w, h);
-        } catch (e) {
-            console.error("Error adding image to PDF:", e);
-        }
-    }
-};
-
     // Export PDF Report
     const handleExportPDF = (action: 'download' | 'print' = 'download') => {
         const doc = new jsPDF('landscape');
-        const pageWidth = doc.internal.pageSize.getWidth();
-
-        // Top Logos (Center logo on left, Teacher logo on right)
-        if (instituteData.logo) {
-            addImageToPdf(doc, instituteData.logo, 10, 8, 16, 16);
-        }
-        if (teacherData.logo) {
-            addImageToPdf(doc, teacherData.logo, pageWidth - 10 - 16, 8, 16, 16);
-        }
-
-        // Header Title and Info (NO CIF)
-        doc.setFontSize(14);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(30, 41, 59);
-        doc.text(instituteData.name || 'Centro de Formación Profesional', pageWidth / 2, 13, { align: 'center' });
-
-        doc.setFontSize(9);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(100);
-        const subheader = [
-            teacherData.name ? `Docente: ${teacherData.name}` : null,
-            `Fecha: ${new Date().toLocaleDateString('es-ES')}`
-        ].filter(Boolean).join(' | ');
-        doc.text(subheader, pageWidth / 2, 18, { align: 'center' });
-
-        doc.setFontSize(12);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(88, 28, 135);
-        doc.text('EVALUACIÓN DE RETOS - MÓDULO DE PROYECTO INTERMODULAR', pageWidth / 2, 25, { align: 'center' });
-
-        doc.setDrawColor(216, 180, 254);
-        doc.setLineWidth(0.4);
-        doc.line(10, 29, pageWidth - 10, 29);
+        const theme = PDF_THEMES.proyecto;
+        const marginX = 10;
 
         const tableHead = [
             ['#', 'Alumno', 'Equipo / Restaurante', 'R1 Conf.', 'R2 Zonas', 'R3 Carta', 'R4 Interm.', 'R5 Escand.', 'R6 Diab.', 'R7 Final', 'R8 Expo (30%)', 'TOTAL /10', 'PROVISIONAL']
@@ -403,13 +362,13 @@ const addImageToPdf = (doc: jsPDF, imageData: string | null | undefined, x: numb
         });
 
         autoTable(doc, {
-            startY: 32,
+            startY: 39,
             head: tableHead,
             body: tableRows,
             theme: 'grid',
             headStyles: {
-                fillColor: [88, 28, 135],
-                textColor: [255, 255, 255],
+                fillColor: theme.headFill,
+                textColor: theme.headText,
                 fontSize: 7.5,
                 halign: 'center',
                 fontStyle: 'bold'
@@ -433,10 +392,40 @@ const addImageToPdf = (doc: jsPDF, imageData: string | null | undefined, x: numb
                 11: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
                 12: { cellWidth: 24, halign: 'center', fontStyle: 'bold' }
             },
-            alternateRowStyles: {
-                fillColor: [250, 245, 255]
+            margin: { top: 39, left: marginX, right: marginX, bottom: 18 },
+            didParseCell: (data) => {
+                if (data.section === 'body') {
+                    const st = filteredStudents[data.row.index];
+                    const calc = st ? studentCalculations[st.id] : undefined;
+                    const grade = calc?.notaProvisionalBase10;
+                    if (grade !== null && grade !== undefined) {
+                        if (grade >= 5) {
+                            data.cell.styles.fillColor = [232, 248, 238];
+                            if (data.column.index === 12) {
+                                data.cell.styles.textColor = [21, 128, 61];
+                                data.cell.styles.fontStyle = 'bold';
+                            }
+                        } else {
+                            data.cell.styles.fillColor = [254, 236, 236];
+                            if (data.column.index === 12) {
+                                data.cell.styles.textColor = [185, 28, 28];
+                                data.cell.styles.fontStyle = 'bold';
+                            }
+                        }
+                    }
+                }
             },
-            margin: { left: 10, right: 10 }
+            didDrawPage: () => {
+                drawThemedHeaderAndFooter({
+                    doc,
+                    teacherData,
+                    instituteData,
+                    title: 'EVALUACIÓN DE RETOS — PROYECTO INTERMODULAR',
+                    subtitle: `${filteredStudents.length} alumnos evaluados`,
+                    themeKey: 'proyecto',
+                    marginX,
+                });
+            },
         });
 
         if (action === 'print') {
